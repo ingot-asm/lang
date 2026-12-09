@@ -1,0 +1,57 @@
+<?php
+// D6: closures with statement bodies — use (by value / by reference),
+// static function, control flow, exceptions (throw / try / catch /
+// finally), callable strings, first-class callables, recursion.
+(function ($x) { return $x * 2; })(21);
+(function () { })();
+(static function ($a, $b = 5) { return $a + $b; })(1);
+[$y = 3, (function ($x) use ($y) { return $x + $y; })(1)];
+[$n = 1, $f = function () use ($n) { return $n; }, $n = 9, $f()];
+[$n = 1, $f = function () use (&$n) { return $n; }, $n = 9, $f()];
+[$c = 0, $inc = function () use (&$c) { $c++; return $c; }, $inc(), $inc(), $c];
+[$acc = [], $add = function ($v) use (&$acc) { $acc[] = $v; }, $add(1), $add(2), $acc];
+[$t = 0, array_map(function ($v) use (&$t) { $t += $v; return $t; }, [1, 2, 3]), $t];
+(function ($x) { if ($x > 5) { return 'big'; } elseif ($x > 2) { return 'mid'; } else { return 'small'; } })(4);
+(function ($x) { if ($x > 5) return 'big'; return 'small'; })(9);
+(function () { $s = 0; foreach ([1, 2, 3, 4] as $v) { if ($v == 3) { continue; } $s += $v; } return $s; })();
+(function () { $out = []; foreach (['a' => 1, 'b' => 2] as $k => $v) { $out[] = $k . $v; } return $out; })();
+(function () { $s = 0; for ($i = 0; $i < 10; $i++) { if ($i > 4) break; $s += $i; } return $s; })();
+(function () { $i = 0; while ($i < 5) { $i += 2; } return $i; })();
+(function () { $i = 10; do { $i++; } while ($i < 3); return $i; })();
+(function () { $r = []; foreach ([[1, 2], [3, 4]] as [$a, $b]) { $r[] = $a * $b; } return $r; })();
+(function () { foreach ([1, 2] as $a) { foreach ([10, 20] as $b) { if ($b == 20) continue 2; $r[] = $a + $b; } } return $r; })();
+(function () { $x = 1; $x .= 'a'; $x .= 'b'; return $x; })();
+(function () { return; })();
+(function () { $a = 1; })();
+(function () { throw new Exception('boom'); })();
+(function () { throw new InvalidArgumentException('bad arg'); })();
+(fn () => throw new RuntimeException('in arrow'))();
+(function () { try { throw new Exception('x'); } catch (Exception $e) { return 'caught ' . $e->getMessage(); } })();
+(function () { try { throw new LogicException('le'); } catch (RuntimeException $e) { return 'no'; } catch (LogicException $e) { return get_class($e); } })();
+(function () { try { throw new InvalidArgumentException('ia'); } catch (LogicException $e) { return 'parent ' . $e->getMessage(); } })();
+(function () { try { throw new TypeError('t'); } catch (Exception $e) { return 'no'; } catch (Error $e) { return 'error ' . $e->getMessage(); } })();
+(function () { try { throw new OutOfBoundsException('o'); } catch (LengthException | OutOfBoundsException $e) { return 'multi'; } })();
+(function () { try { throw new RuntimeException('r'); } catch (Throwable) { return 'no var'; } })();
+(function () { $log = []; try { $log[] = 'try'; } finally { $log[] = 'finally'; } return $log; })();
+(function () { try { return 'from try'; } finally { $x = 1; } })();
+(function () { try { try { throw new Exception('inner'); } finally { $f = 1; } } catch (Exception $e) { return 'outer ' . $e->getMessage(); } })();
+(function () { try { throw new Exception('first'); } catch (Exception $e) { throw new RuntimeException('second'); } })();
+(function () { try { throw new Exception('again'); } catch (Exception $e) { throw $e; } })();
+(function () { try { nosuchfn(); } catch (Error $e) { return 'engine: ' . get_class($e); } })();
+(function () { try { return 1 % 0; } catch (DivisionByZeroError $e) { return $e->getMessage(); } })();
+(function () { $e = new Exception('m', 7); return [$e->getMessage(), $e->getCode()]; })();
+throw new Exception('top level');
+new Exception('not thrown');
+(function () { try { throw new Illuminate\Support\ItemNotFoundException(); } catch (RuntimeException $e) { return 'item: ' . get_class($e); } })();
+[$f = 'strtoupper', $f('abc')];
+array_map('strrev', ['ab', 'cd']);
+[$f = strlen(...), $f('hello')];
+array_map(strtoupper(...), ['x', 'y']);
+[$fib = function ($n) use (&$fib) { return $n < 2 ? $n : $fib($n - 1) + $fib($n - 2); }, $fib(10)];
+[$mk = function ($m) { return function ($x) use ($m) { return $x * $m; }; }, $mk(3)(5)];
+(function (...$xs) { return count($xs); })(1, 2, 3);
+is_callable(function () { });
+is_callable('strlen');
+is_callable('nosuchfunction');
+get_class(function () { });
+array_filter([1, 2, 3, 4], function ($v) { return $v % 2 == 0; });

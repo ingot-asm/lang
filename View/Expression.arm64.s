@@ -5,6 +5,9 @@
 //    (t,a,b) _expr_eval(ptr, len)        one expression, trailing input = error
 //    void    _expr_exec(ptr, len)        @php: statements separated by ';'
 //    void    _expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
+//    (t,a,b) _closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
+//    (t,a,b) _val_call(t,a,b, argv, argc)          D5: call a closure or a
+//                                        function named by a string
 //
 //  Local conventions
 //    x27 = cursor, x28 = end of input. They are the parser's "globals": the
@@ -27,6 +30,12 @@ SECTION_DATA
 SECTION_CSTRING
 l_x_eol:    .byte 10, 0
 l_x_scalar: .asciz "scalar"
+l_x_empty:  .byte 0
+l_x_error:  .asciz "Error"
+l_x_coll_lc: .asciz "illuminate\\support\\collection"
+l_x_coll_c:  .asciz "Collection"
+l_x_cnf1:   .asciz "Class \""
+l_x_cnf2:   .asciz "\" not found"
 l_xc_inf: .asciz "inf"
 l_xc_nan: .asciz "nan"
 l_xc_m_pi: .asciz "m_pi"
@@ -47,6 +56,11 @@ l_xc_php_float_min: .asciz "php_float_min"
 l_xc_php_float_dig: .asciz "php_float_dig"
 l_xc_php_int_min: .asciz "php_int_min"
 l_xc_php_int_size: .asciz "php_int_size"
+l_xc_sort_regular: .asciz "sort_regular"           // D6
+l_xc_sort_numeric: .asciz "sort_numeric"
+l_xc_sort_string: .asciz "sort_string"
+l_xc_af_both: .asciz "array_filter_use_both"
+l_xc_af_key: .asciz "array_filter_use_key"
 l_xc_php_round_half_up: .asciz "php_round_half_up"
 l_xc_php_round_half_down: .asciz "php_round_half_down"
 l_xc_php_round_half_even: .asciz "php_round_half_even"
@@ -80,6 +94,11 @@ l_x_consts:
     .quad l_xc_php_round_half_down, 2, 0x2
     .quad l_xc_php_round_half_even, 2, 0x3
     .quad l_xc_php_round_half_odd, 2, 0x4
+    .quad l_xc_sort_regular, 2, 0
+    .quad l_xc_sort_numeric, 2, 1
+    .quad l_xc_sort_string, 2, 2
+    .quad l_xc_af_both, 2, 1
+    .quad l_xc_af_key, 2, 2
     .quad 0
 
 // ---------------------------------------------------------------------------
@@ -206,6 +225,8 @@ FN _expr_eval
     LEAVE
 
 // void _expr_exec(ptr, len)
+// D6: statements (if, loops, try, return …) run by Ls_stmt; a `return` or a
+// stray break/continue ends the block.
 FN _expr_exec
     ENTER
     mov x27, x0
@@ -217,21 +238,8 @@ FN _expr_exec
     b.hs 9f
     TLDG x9, T_val_error
     cbnz x9, 9f
-    PEEK w9, 0
-    cmp w9, #59                     // ';'
-    b.ne 2f
-    add x27, x27, #1
-    b 1b
-2:  bl Lx_or
-    bl Lx_ws
-    cmp x27, x28
-    b.hs 9f
-    PEEK w9, 0
-    cmp w9, #59
-    b.ne 3f
-    add x27, x27, #1
-    b 1b
-3:  ERR "syntax error, expected ';'"
+    bl Ls_stmt
+    cbz x0, 1b
 9:  TSTG x19, T_expr_skip, x9
     LEAVE
 
@@ -938,7 +946,13 @@ Lx_post:
     mov x22, #0                     // 1 = a ?-> raised the skip flag
 1:  bl Lx_ws
     PEEK w9, 0
-    cmp w9, #91                     // [
+    cmp w9, #40                     // ( — D5: calling the value ($f(...))
+    b.ne 10f
+    LOAD3
+    bl Lx_vcall
+    SAVE3
+    b 1b
+10: cmp w9, #91                     // [
     b.eq 2f
     cmp w9, #45                     // ->
     b.ne 11f
@@ -1433,6 +1447,8 @@ Lx_store_lv:
     mov x21, x4
     bl Lx_ws
     PEEK w9, 0
+    cmp w9, #91                     // D6: [$a, 'k' => $b] destructuring
+    b.eq Lx_list_lv
     cmp w9, #36
     b.ne Ls_syntax
     add x27, x27, #1
@@ -1535,6 +1551,89 @@ Ls_out:
     LEAVE
 Ls_syntax:
     ERR "syntax error in assignment target"
+    b Ls_out
+
+// (in Lx_store_lv's frame) [lvalue, key => lvalue, , …]: each element
+// stores the value's entry at its key (positions count from 0; missing:
+// null, as PHP after its warning)
+//   x22 position  x23 element start  x24 element end  x25/x26 the lvalue
+//   [sp] the key
+Lx_list_lv:
+    sub sp, sp, #32
+    add x27, x27, #1
+    mov x22, #0
+1:  bl Lx_ws
+    cmp x27, x28
+    b.hs 9f
+    PEEK w9, 0
+    cmp w9, #93                     // ]
+    b.eq 9f
+    cmp w9, #44                     // , (a skipped position)
+    b.ne 2f
+    add x22, x22, #1
+    add x27, x27, #1
+    b 1b
+2:  mov x23, x27
+    mov w0, #44
+    bl Ls_scan_to
+    mov x24, x27
+    mov x25, x23                    // keyed?
+    mov x26, x24
+    str x28, [sp, #24]
+    mov x28, x24
+    mov x27, x23
+    mov w0, #61
+    bl Ls_scan_to
+    cmp x27, x24
+    b.hs 3f
+    PEEK w9, 1
+    cmp w9, #62
+    b.ne 3f
+    add x25, x27, #2
+    mov x28, x27
+    mov x27, x23
+    bl Lx_or
+    stp x0, x1, [sp]
+    str x2, [sp, #16]
+    b 4f
+3:  mov x9, #V_INT
+    stp x9, x22, [sp]
+    str xzr, [sp, #16]
+    add x22, x22, #1
+4:  ldr x28, [sp, #24]
+    TLDG x9, T_val_error
+    cbnz x9, 9f
+    mov x0, #V_NULL                 // the value's entry
+    mov x1, #0
+    mov x2, #0
+    cmp x19, #V_ARRAY
+    b.ne 5f
+    mov x0, x20
+    ldp x1, x2, [sp]
+    ldr x3, [sp, #16]
+    bl _arr_find
+    mov x9, x0
+    mov x0, #V_NULL
+    mov x1, #0
+    mov x2, #0
+    cbz x9, 5f
+    ldp x0, x1, [x9]
+    ldr x2, [x9, #16]
+5:  mov x4, x2
+    mov x3, x1
+    mov x2, x0
+    mov x0, x25
+    mov x1, x26
+    bl Lx_store_lv
+    TLDG x9, T_val_error
+    cbnz x9, 9f
+    mov x27, x24
+    PEEK w9, 0
+    cmp w9, #44
+    b.ne 9f
+    add x27, x27, #1
+    b 1b
+9:  add sp, sp, #32
     b Ls_out
 Ls_full:
     ERR "too many view variables"
@@ -2293,7 +2392,28 @@ Lx_namex:
     b.eq Ln_call
     ERR "class constants are not supported"
     b Ln_null
-3:  bl Lx_ws
+3:  mov x0, x19                     // D6: new, throw, static
+    mov x1, x20
+    LSTR x2, "new"
+    bl Lx_ieq
+    cbz x0, 31f
+    bl Lx_new
+    EPI
+31: mov x0, x19
+    mov x1, x20
+    LSTR x2, "throw"
+    bl Lx_ieq
+    cbz x0, 32f
+    bl Lx_throw
+    EPI
+32: mov x0, x19
+    mov x1, x20
+    LSTR x2, "static"
+    bl Lx_ieq
+    cbz x0, 33f
+    bl Lx_static
+    EPI
+33: bl Lx_ws
     PEEK w9, 0
     cmp w9, #40
     b.eq Ln_callish
@@ -2376,6 +2496,20 @@ Ln_bool:
     EPI
 Ln_callish:
     mov x0, x19
+    mov x1, x20
+    LSTR x2, "fn"
+    bl Lx_ieq
+    cbz x0, 0f
+    bl Lx_arrow
+    EPI
+0:  mov x0, x19
+    mov x1, x20
+    LSTR x2, "function"
+    bl Lx_ieq
+    cbz x0, 0f
+    bl Lx_closure
+    EPI
+0:  mov x0, x19
     mov x1, x20
     LSTR x2, "isset"
     bl Lx_ieq
@@ -2506,9 +2640,29 @@ Lx_args:
 // (t,a,b) Lx_fcall(name_ptr, name_len) — cursor at '('
 Lx_fcall:
     PRO
-    sub sp, sp, #(MAX_ARGS * SLOT_SIZE)
     mov x19, x0
     mov x20, x1
+    mov x21, x27                    // D6: name(...) — a first-class callable
+    add x27, x27, #1
+    bl Lx_ws
+    LSTR x0, "..."
+    bl Lx_at
+    cbz x0, 1f
+    add x27, x27, #3
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #41
+    b.ne 1f
+    add x27, x27, #1
+    IF_SKIP 2f
+    mov x0, x19
+    mov x1, x20
+    bl Lx_named_closure
+    EPI
+2:  NULL3
+    EPI
+1:  mov x27, x21
+    sub sp, sp, #(MAX_ARGS * SLOT_SIZE)
     mov x0, sp
     bl Lx_args
     mov x21, x0
@@ -2552,6 +2706,426 @@ Lx_mcall:
 9:  NULL3
 10: add sp, sp, #(MAX_ARGS * SLOT_SIZE + 32)
     EPI
+
+// (t,a,b) Lx_vcall(t,a,b callee) — cursor at '(': $f(...), (fn ...)(...)
+Lx_vcall:
+    PRO
+    sub sp, sp, #(MAX_ARGS * SLOT_SIZE + 32)
+    mov x3, x2
+    mov x2, x1
+    mov x1, x0
+    mov x0, sp
+    bl Lx_put                       // the callee at [sp]
+    add x0, sp, #32
+    bl Lx_args
+    mov x21, x0
+    IF_SKIP 9f
+    TLDG x9, T_val_error
+    cbnz x9, 9f
+    ldp x0, x1, [sp]
+    ldr x2, [sp, #16]
+    add x3, sp, #32
+    mov x4, x21
+    bl _val_call
+    b 10f
+9:  NULL3
+10: add sp, sp, #(MAX_ARGS * SLOT_SIZE + 32)
+    EPI
+
+// (t,a,b) _val_call(t,a,b, argv, argc) — call a callable value: a closure,
+// or a function named by a string ('strtoupper')
+FN _val_call
+    cmp x0, #V_OBJECT
+    b.ne 2f
+    cmp x1, #OBJ_CLOSURE
+    b.ne 8f
+    mov x0, x2
+    mov x1, x3
+    mov x2, x4
+    b _closure_call
+2:  cmp x0, #V_STR
+    b.ne 8f
+    mov x0, x1
+    mov x1, x2
+    mov x2, x3
+    mov x3, x4
+    b _call_function
+8:  stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    LSTR x0, "Error"
+    LSTR x1, "Value not callable"
+    bl _val_throw
+    NULL3
+    ldp x29, x30, [sp], #16
+    ret
+
+// n Lx_params(buf) — D6 (from Lx_arrow): cursor at '(': the parameter list
+// into CLP_SIZE records at buf. Type hints, ?, |, & are skipped; defaults
+// are parsed with the skip flag up and kept as source. Cursor after ')'.
+// n = -1 on a syntax error (the caller reports it) or too many parameters.
+//   x19 count  x20 default start  x21 buf  x26 the caller's skip flag
+Lx_params:
+    PRO
+    mov x21, x0
+    TLDG x26, T_expr_skip
+    add x27, x27, #1                // (
+    mov x19, #0
+    mov x22, #0                     // D6: `...` read (variadic)
+1:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #41                     // )
+    b.eq 5f
+2:  bl Lx_ws                        // type hints, ?, |, &
+    PEEK w9, 0
+    cmp w9, #36                     // $
+    b.eq 3f
+    cmp w9, #63                     // ?
+    b.eq 21f
+    cmp w9, #124                    // |
+    b.eq 21f
+    cmp w9, #38                     // &
+    b.eq 21f
+    cmp w9, #46                     // ... (D6: variadic: CLP_DEF = -1)
+    b.eq 22f
+    mov w0, w9
+    bl Lx_isid0
+    cbz x0, 80f
+    bl Lx_qname
+    b 2b
+21: add x27, x27, #1
+    b 2b
+22: PEEK w9, 1
+    cmp w9, #46
+    b.ne 80f
+    PEEK w9, 2
+    cmp w9, #46
+    b.ne 80f
+    add x27, x27, #3
+    mov x22, #1
+    b 2b
+3:  add x27, x27, #1
+    bl Lx_name
+    cbz x1, 80f
+    cmp x19, #CL_MAXP
+    b.hs 81f
+    mov x9, #CLP_SIZE
+    madd x9, x19, x9, x21
+    stp x0, x1, [x9, #CLP_NAME]
+    stp xzr, xzr, [x9, #CLP_DEF]
+    cbz x22, 31f
+    mov x10, #-1
+    str x10, [x9, #CLP_DEF]
+    mov x22, #0
+31: add x19, x19, #1
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #61                     // = (a default)
+    b.ne 4f
+    PEEK w10, 1
+    cmp w10, #62
+    b.eq 4f
+    add x27, x27, #1
+    bl Lx_ws
+    mov x20, x27
+    SKIP_ON
+    bl Lx_or
+    TSTG x26, T_expr_skip, x9
+    sub x9, x19, #1
+    mov x10, #CLP_SIZE
+    madd x9, x9, x10, x21
+    sub x10, x27, x20
+    stp x20, x10, [x9, #CLP_DEF]
+    bl Lx_ws
+4:  PEEK w9, 0
+    cmp w9, #44                     // ,
+    b.ne 41f
+    add x27, x27, #1
+    b 1b
+41: cmp w9, #41
+    b.ne 80f
+5:  add x27, x27, #1                // )
+    mov x0, x19
+    EPI
+81: ERR "too many parameters"
+80: mov x0, #-1
+    EPI
+
+// (t,a,b) Lx_arrow() — `fn` was read, cursor at '(': an arrow function.
+// Parameters (type hints, & and a return type are skipped; defaults are
+// kept as source), then `=>` and the body, parsed with the skip flag up and
+// kept as source. The variables the body mentions ($name, also inside
+// strings) are captured by value now, as PHP does.
+//   x19 parameters  x20 body start  x21 body length  x22 captures
+//   x26 the caller's skip flag   params staged at [sp]
+Lx_arrow:
+    PRO
+    sub sp, sp, #(CL_MAXP * CLP_SIZE)
+    TLDG x26, T_expr_skip
+    mov x0, sp
+    bl Lx_params
+    tbnz x0, #63, 80f
+    mov x19, x0
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #58                     // : return type
+    b.ne 6f
+    add x27, x27, #1
+51: bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #61                     // =>
+    b.eq 6f
+    cmp w9, #63
+    b.eq 52f
+    cmp w9, #124
+    b.eq 52f
+    mov w0, w9
+    bl Lx_isid0
+    cbz x0, 80f
+    bl Lx_qname
+    b 51b
+52: add x27, x27, #1
+    b 51b
+6:  LSTR x0, "=>"
+    bl Lx_at
+    cbz x0, 80f
+    add x27, x27, #2
+    bl Lx_ws
+    mov x20, x27                    // the body
+    SKIP_ON
+    bl Lx_or
+    TSTG x26, T_expr_skip, x9
+    sub x21, x27, x20
+    cbnz x26, 90f                   // skipped: nothing is made
+    TLDG x9, T_val_error
+    cbnz x9, 90f
+    // --- the closure record ---
+    mov x9, #CLP_SIZE
+    mul x0, x19, x9
+    add x0, x0, #CL_SIZE
+    bl _arena_alloc
+    cbz x0, 82f
+    mov x23, x0
+    stp x20, x21, [x23, #CL_BODY]
+    add x9, x23, #CL_SIZE
+    stp x19, x9, [x23, #CL_NP]
+    str xzr, [x23, #CL_CAPS]
+    mov x10, #CLK_ARROW
+    str x10, [x23, #CL_KIND]
+    mov x10, #CLP_SIZE              // copy the parameters
+    mul x10, x19, x10
+    mov x11, #0
+7:  cmp x11, x10
+    b.hs 71f
+    ldr x12, [sp, x11]
+    str x12, [x9, x11]
+    add x11, x11, #8
+    b 7b
+71: // --- captures: every $name in the body that is bound now ---
+    mov x24, x20                    // scan cursor
+    add x25, x20, x21               // end
+72: cmp x24, x25
+    b.hs 79f
+    ldrb w9, [x24], #1
+    cmp w9, #36
+    b.ne 72b
+    cmp x24, x25
+    b.hs 79f
+    ldrb w0, [x24]
+    bl Lx_isid0
+    cbz x0, 72b
+    mov x21, x24                    // the name: x21 .. x24
+73: add x24, x24, #1
+    cmp x24, x25
+    b.hs 74f
+    ldrb w9, [x24]
+    orr w10, w9, #0x20
+    sub w10, w10, #97
+    cmp w10, #25
+    b.ls 73b
+    sub w10, w9, #48
+    cmp w10, #9
+    b.ls 73b
+    cmp w9, #95
+    b.eq 73b
+    cmp w9, #128
+    b.hs 73b
+74: sub x22, x24, x21               // length
+    mov x0, x21                     // $this is never captured
+    mov x1, x22
+    LSTR x2, "this"
+    bl Lx_ieq
+    cbnz x0, 72b
+    mov x9, #0                      // a parameter?
+75: cmp x9, x19
+    b.hs 76f
+    ldr x10, [x23, #CL_PARAMS]
+    mov x11, #CLP_SIZE
+    madd x10, x9, x11, x10
+    ldp x0, x1, [x10, #CLP_NAME]
+    cmp x1, x22
+    b.ne 751f
+    stp x9, x10, [sp, #-16]!
+    mov x1, x21
+    mov x2, x22
+    bl _mem_eq
+    ldp x9, x10, [sp], #16
+    cbnz x0, 72b
+751: add x9, x9, #1
+    b 75b
+76: mov x0, x21
+    mov x1, x22
+    bl _var_find
+    cbz x0, 72b
+    ldr x9, [x0]
+    cmn x9, #1                      // V_UNDEF
+    b.eq 72b
+    stp x0, xzr, [sp, #-16]!
+    ldr x0, [x23, #CL_CAPS]
+    cbnz x0, 77f
+    mov x0, #4
+    bl _arr_new
+    str x0, [x23, #CL_CAPS]
+77: mov x1, #V_STR
+    mov x2, x21
+    mov x3, x22
+    bl _arr_slot
+    ldp x9, xzr, [sp], #16
+    ldp x1, x2, [x9]
+    ldr x3, [x9, #16]
+    bl Lx_put
+    b 72b
+79: mov x0, #V_OBJECT
+    mov x1, #OBJ_CLOSURE
+    mov x2, x23
+    b 99f
+80: ERR "syntax error in arrow function"
+    b 90f
+81: ERR "too many parameters"
+    b 90f
+82: ERR "Out of memory"
+90: NULL3
+99: add sp, sp, #(CL_MAXP * CLP_SIZE)
+    EPI
+
+// (t,a,b) _closure_call(CLOSURE*, argv, argc) — a frame that sees only the
+// captured variables and the parameters (plus View::share()d data), the
+// body evaluated in it
+FN _closure_call
+    ENTER
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x9, [x19, #CL_KIND]         // D6: strlen(...) calls the function
+    cmp x9, #CLK_NAMED
+    b.ne 0f
+    ldp x0, x1, [x19, #CL_BODY]
+    mov x2, x20
+    mov x3, x21
+    bl _call_function
+    LEAVE
+0:  bl _view_frame_push_isolated
+    mov x22, x0
+    mov x23, x1
+    ldr x24, [x19, #CL_CAPS]        // captured variables
+    cbz x24, 3f
+    ldr x25, [x24, #ARR_ENTRIES]
+    ldr x26, [x24, #ARR_COUNT]
+1:  cbz x26, 3f
+    ldr x9, [x25, #ENT_KEY]
+    cmp x9, #V_STR
+    b.ne 2f
+    ldr x9, [x25, #ENT_VAL]         // D6: use (&$x) — share the cell
+    cmp x9, #V_REF
+    b.ne 11f
+    ldp x0, x1, [x25, #ENT_KEY + 8]
+    ldr x2, [x25, #ENT_VAL + 8]
+    bl _var_bind_ref
+    b 2f
+11: ldp x0, x1, [x25, #ENT_KEY + 8]
+    bl _var_slot
+    ldp x1, x2, [x25, #ENT_VAL]
+    ldr x3, [x25, #ENT_VAL + 16]
+    bl Lx_put
+2:  add x25, x25, #ENT_SIZE
+    sub x26, x26, #1
+    b 1b
+3:  mov x24, #0                     // parameters
+4:  ldr x9, [x19, #CL_NP]
+    cmp x24, x9
+    b.hs 7f
+    ldr x25, [x19, #CL_PARAMS]
+    mov x9, #CLP_SIZE
+    madd x25, x24, x9, x25
+    ldr x9, [x25, #CLP_DEF]         // D6: ...$rest: the other arguments
+    cmn x9, #1
+    b.eq 60f
+    cmp x24, x21
+    b.hs 5f
+    mov x9, #SLOT_SIZE              // the argument
+    madd x26, x24, x9, x20
+    ldp x0, x1, [x25, #CLP_NAME]
+    bl _var_slot
+    ldp x1, x2, [x26]
+    ldr x3, [x26, #16]
+    bl Lx_put
+    b 6f
+5:  ldp x0, x1, [x25, #CLP_DEF]     // its default
+    cbz x0, 8f
+    bl _expr_eval
+    mov x26, x0
+    mov x27, x1
+    mov x28, x2
+    ldp x0, x1, [x25, #CLP_NAME]
+    bl _var_slot
+    mov x1, x26
+    mov x2, x27
+    mov x3, x28
+    bl Lx_put
+6:  add x24, x24, #1
+    b 4b
+60: mov x0, #0
+    bl _arr_new
+    mov x26, x0
+61: cmp x24, x21
+    b.hs 62f
+    mov x0, x26
+    bl _arr_push
+    mov x9, #SLOT_SIZE
+    madd x9, x24, x9, x20
+    ldp x1, x2, [x9]
+    ldr x3, [x9, #16]
+    bl Lx_put
+    add x24, x24, #1
+    b 61b
+62: ldp x0, x1, [x25, #CLP_NAME]
+    bl _var_slot
+    mov x1, #V_ARRAY
+    mov x2, x26
+    mov x3, #0
+    bl Lx_put
+7:  ldp x0, x1, [x19, #CL_BODY]
+    ldr x9, [x19, #CL_KIND]         // D6: a { body } runs as statements
+    cbnz x9, 71f
+    bl _expr_eval
+    b 72f
+71: bl Ls_run_body
+72: mov x24, x0
+    mov x25, x1
+    mov x26, x2
+    b 9f
+8:  LSTR x0, "ArgumentCountError"   // PHP adds "passed in <file> on line <n>"
+    LSTR x1, "Too few arguments to function {closure}()"
+    bl _val_throw
+    mov x24, #V_NULL
+    mov x25, #0
+    mov x26, #0
+9:  mov x0, x22
+    mov x1, x23
+    bl _view_frame_pop_isolated
+    mov x0, x24
+    mov x1, x25
+    mov x2, x26
+    LEAVE
 
 // (array) cast
 Lx_to_array:
@@ -2808,3 +3382,1322 @@ Lo_bool:
     mov x2, #0
     ldp x29, x30, [sp], #16
     ret
+
+// ===========================================================================
+//  D6: closures with a body, new, throw, exceptions
+// ===========================================================================
+
+.equ CL_PBUF, (CL_MAXP * CLP_SIZE)  /* staged parameters */
+.equ CL_UBUF, (CL_MAXP * 24)        /* staged use (…) entries: name, len, by-ref */
+
+// (t,a,b) Lx_closure() — `function` was read, cursor at '(': a closure with
+// a { body }. Parameters as Lx_params, then `use ($a, &$b)`, an optional
+// return type, and the body (kept as source; its end found lexically).
+// use ($a) copies the value now (as PHP); use (&$b) turns the binding into
+// a reference whose cell the closure shares (_var_make_ref).
+//   x19 parameters  x20 body start  x21 body length  x22 use count
+//   x23 record  x26 the caller's skip flag
+Lx_closure:
+    PRO
+    sub sp, sp, #(CL_PBUF + CL_UBUF)
+    TLDG x26, T_expr_skip
+    mov x0, sp
+    bl Lx_params
+    tbnz x0, #63, 80f
+    mov x19, x0
+    mov x22, #0
+    LSTR x0, "use"
+    bl Lx_kw
+    cbz x0, 3f
+    mov w0, #40
+    bl Lx_expect
+    cbz x0, 90f
+1:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #41                     // )
+    b.eq 2f
+    mov x23, #0
+    cmp w9, #38                     // &
+    b.ne 11f
+    mov x23, #1
+    add x27, x27, #1
+    bl Lx_ws
+    PEEK w9, 0
+11: cmp w9, #36                     // $
+    b.ne 80f
+    add x27, x27, #1
+    bl Lx_name
+    cbz x1, 80f
+    cmp x22, #CL_MAXP
+    b.hs 81f
+    mov x9, #24
+    mul x9, x22, x9
+    add x9, x9, #CL_PBUF
+    add x9, sp, x9
+    stp x0, x1, [x9]
+    str x23, [x9, #16]
+    add x22, x22, #1
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #44                     // ,
+    b.ne 12f
+    add x27, x27, #1
+    b 1b
+12: cmp w9, #41
+    b.ne 80f
+2:  add x27, x27, #1                // )
+3:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #58                     // : return type
+    b.ne 5f
+    add x27, x27, #1
+4:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #123                    // {
+    b.eq 5f
+    cmp w9, #63
+    b.eq 41f
+    cmp w9, #124
+    b.eq 41f
+    mov w0, w9
+    bl Lx_isid0
+    cbz x0, 80f
+    bl Lx_qname
+    b 4b
+41: add x27, x27, #1
+    b 4b
+5:  PEEK w9, 0
+    cmp w9, #123
+    b.ne 80f
+    mov x20, x27                    // the body, braces included
+    bl Ls_match
+    sub x21, x27, x20
+    cbnz x26, 90f                   // skipped: nothing is made
+    TLDG x9, T_val_error
+    cbnz x9, 90f
+    mov x9, #CLP_SIZE               // --- the closure record ---
+    mul x0, x19, x9
+    add x0, x0, #CL_SIZE
+    bl _arena_alloc
+    cbz x0, 82f
+    mov x23, x0
+    stp x20, x21, [x23, #CL_BODY]
+    add x9, x23, #CL_SIZE
+    stp x19, x9, [x23, #CL_NP]
+    str xzr, [x23, #CL_CAPS]
+    mov x10, #CLK_BODY
+    str x10, [x23, #CL_KIND]
+    mov x10, #CLP_SIZE              // copy the parameters
+    mul x10, x19, x10
+    mov x11, #0
+6:  cmp x11, x10
+    b.hs 7f
+    ldr x12, [sp, x11]
+    str x12, [x9, x11]
+    add x11, x11, #8
+    b 6b
+7:  mov x24, #0                     // --- the use (…) list ---
+71: cmp x24, x22
+    b.hs 79f
+    mov x9, #24
+    mul x9, x24, x9
+    add x9, x9, #CL_PBUF
+    add x25, sp, x9
+    ldr x0, [x23, #CL_CAPS]
+    cbnz x0, 72f
+    mov x0, #4
+    bl _arr_new
+    str x0, [x23, #CL_CAPS]
+72: mov x1, #V_STR
+    ldp x2, x3, [x25]
+    bl _arr_slot
+    mov x21, x0                     // its slot in CL_CAPS
+    ldr x9, [x25, #16]
+    cbz x9, 73f
+    ldp x0, x1, [x25]               // by reference
+    bl _var_make_ref
+    mov x9, #V_REF
+    stp x9, x0, [x21]
+    str xzr, [x21, #16]
+    b 74f
+73: ldp x0, x1, [x25]               // by value (undefined → null)
+    bl Lx_readvar
+    mov x3, x2
+    mov x2, x1
+    mov x1, x0
+    mov x0, x21
+    bl Lx_put
+74: add x24, x24, #1
+    b 71b
+79: mov x0, #V_OBJECT
+    mov x1, #OBJ_CLOSURE
+    mov x2, x23
+    b 99f
+80: ERR "syntax error in closure"
+    b 90f
+81: ERR "too many parameters"
+    b 90f
+82: ERR "Out of memory"
+90: NULL3
+99: add sp, sp, #(CL_PBUF + CL_UBUF)
+    EPI
+
+// (t,a,b) Lx_named_closure(name_ptr, name_len) — `strlen(...)`: a Closure
+// that calls the named function
+Lx_named_closure:
+    PRO
+    mov x19, x0
+    mov x20, x1
+    mov x0, #CL_SIZE
+    bl _arena_alloc
+    cbz x0, 9f
+    stp x19, x20, [x0, #CL_BODY]
+    stp xzr, xzr, [x0, #CL_NP]
+    str xzr, [x0, #CL_CAPS]
+    mov x9, #CLK_NAMED
+    str x9, [x0, #CL_KIND]
+    mov x2, x0
+    mov x0, #V_OBJECT
+    mov x1, #OBJ_CLOSURE
+    EPI
+9:  ERR "Out of memory"
+    NULL3
+    EPI
+
+// (t,a,b) Lx_static() — `static` was read: static function () … / static fn
+Lx_static:
+    PRO
+    bl Lx_ws
+    bl Lx_name
+    mov x19, x0
+    mov x20, x1
+    cbz x1, 8f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #40
+    b.ne 8f
+    mov x0, x19
+    mov x1, x20
+    LSTR x2, "function"
+    bl Lx_ieq
+    cbz x0, 1f
+    bl Lx_closure
+    EPI
+1:  mov x0, x19
+    mov x1, x20
+    LSTR x2, "fn"
+    bl Lx_ieq
+    cbz x0, 8f
+    bl Lx_arrow
+    EPI
+8:  ERR "syntax error, unexpected token"
+    NULL3
+    EPI
+
+// (t,a,b) Lx_throw() — `throw` was read: throw <expr> (an expression in PHP
+// 8; its operand extends as far as possible). The value must be an
+// exception object; it becomes the pending error (T_val_exc_obj keeps the
+// object for a later catch).
+Lx_throw:
+    PRO
+    bl Lx_or
+    IF_SKIP 9f
+    TLDG x9, T_val_error
+    cbnz x9, 9f
+    cmp x0, #V_OBJECT
+    b.ne 8f
+    cmp x1, #OBJ_EXCEPTION
+    b.ne 8f
+    mov x19, x2
+    ldr x0, [x19, #EX_CLASS]
+    ldr x1, [x19, #EX_MSG]
+    bl _val_throw
+    TSTG x19, T_val_exc_obj, x9
+    b 9f
+8:  LA x0, l_x_error
+    LSTR x1, "Can only throw objects"
+    bl _val_throw
+9:  NULL3
+    EPI
+
+// (t,a,b) Lx_new() — `new` was read: new Class[(args)]. The exception
+// classes of View/exceptions.s ($message, $code, $previous), stdClass and
+// Illuminate\Support\Collection; other names throw Error 'Class "X" not
+// found' (names are resolved as written, against the global namespace).
+//   x19 name  x20 its length  x21 argc  args at [sp]
+Lx_new:
+    PRO
+    sub sp, sp, #(MAX_ARGS * SLOT_SIZE)
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #92                     // \Fully\Qualified
+    b.ne 1f
+    add x27, x27, #1
+1:  bl Lx_qname
+    cbz x1, 80f
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #40
+    b.ne 2f
+    mov x0, sp
+    bl Lx_args
+    mov x21, x0
+2:  IF_SKIP 90f
+    TLDG x9, T_val_error
+    cbnz x9, 90f
+    mov x0, x19
+    mov x1, x20
+    bl _exc_find
+    cbz x0, 3f
+    ldr x0, [x0, #EXT_NAME]
+    mov x1, sp
+    mov x2, x21
+    bl _exc_new
+    b 99f
+3:  mov x0, x19
+    mov x1, x20
+    LSTR x2, "stdclass"
+    bl Lx_ieq
+    cbz x0, 4f
+    mov x0, #0
+    bl _arr_new
+    ldr x9, [x0, #ARR_FLAGS]
+    orr x9, x9, #ARRF_OBJECT
+    str x9, [x0, #ARR_FLAGS]
+    mov x1, x0
+    mov x0, #V_ARRAY
+    mov x2, #0
+    b 99f
+4:  mov x0, x19
+    mov x1, x20
+    LA x2, l_x_coll_lc
+    bl Lx_ieq
+    cbz x0, 5f
+    mov x0, sp
+    mov x1, x21
+    bl _coll_construct
+    b 99f
+5:  add x0, x20, #20                // Error: Class "X" not found
+    bl _arena_alloc
+    cbz x0, 90f
+    mov x22, x0
+    LA x1, l_x_cnf1
+    bl _buf_cstr
+    mov x1, x19
+    mov x2, x20
+    bl _mem_copy
+    LA x1, l_x_cnf2
+    bl _buf_cstr
+    strb wzr, [x0]
+    LA x0, l_x_error
+    mov x1, x22
+    bl _val_throw
+    b 90f
+80: ERR "syntax error, expected a class name"
+90: NULL3
+99: add sp, sp, #(MAX_ARGS * SLOT_SIZE)
+    EPI
+
+// bool Lx_ieqc(ptr, len, cstr) — leaf; ASCII case-insensitive equality,
+// both sides folded
+Lx_ieqc:
+1:  ldrb w4, [x2], #1
+    cbz w4, 3f
+    cbz x1, 4f
+    ldrb w3, [x0], #1
+    sub w5, w3, #65
+    cmp w5, #25
+    add w6, w3, #32
+    csel w3, w6, w3, ls
+    sub w5, w4, #65
+    cmp w5, #25
+    add w6, w4, #32
+    csel w4, w6, w4, ls
+    cmp w3, w4
+    b.ne 4f
+    sub x1, x1, #1
+    b 1b
+3:  cmp x1, #0
+    cset x0, eq
+    ret
+4:  mov x0, #0
+    ret
+
+// entry _exc_find(name_ptr, name_len) — the class's row in _exc_classes
+// (View/exceptions.s), or 0
+FN _exc_find
+    PRO
+    mov x19, x0
+    mov x20, x1
+    LA x21, _exc_classes
+1:  ldr x2, [x21, #EXT_NAME]
+    cbz x2, 8f
+    mov x0, x19
+    mov x1, x20
+    bl Lx_ieqc
+    cbnz x0, 9f
+    add x21, x21, #EXT_SIZE
+    b 1b
+8:  mov x0, #0
+    EPI
+9:  mov x0, x21
+    EPI
+
+// bool _exc_is_a(class_cstr, name_ptr, name_len) — is the class (0 = an
+// engine error, taken as Error) the named class or one of its descendants?
+FN _exc_is_a
+    PRO
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    cbnz x19, 1f
+    LA x19, l_x_error
+1:  mov x0, x20
+    mov x1, x21
+    mov x2, x19
+    bl Lx_ieqc
+    cbnz x0, 9f
+    mov x0, x19
+    bl _str_len
+    mov x1, x0
+    mov x0, x19
+    bl _exc_find
+    cbz x0, 9f
+    ldr x19, [x0, #EXT_PARENT]
+    cbnz x19, 1b
+    mov x0, #0
+9:  EPI
+
+// EXC* _exc_current() — the pending error as an exception object: the
+// thrown object itself when there is one, else a new one (class Error for
+// an engine error)
+FN _exc_current
+    PRO
+    TLDG x19, T_val_exc
+    TLDG x20, T_val_error
+    TLDG x21, T_val_exc_obj
+    cbz x21, 1f
+    ldr x9, [x21, #EX_CLASS]
+    cmp x9, x19
+    b.ne 1f
+    ldr x9, [x21, #EX_MSG]
+    cmp x9, x20
+    b.ne 1f
+    mov x0, x21
+    EPI
+1:  cbnz x19, 2f
+    LA x19, l_x_error
+2:  cbnz x20, 3f
+    LA x20, l_x_empty
+3:  mov x0, #EX_SIZE
+    bl _arena_alloc
+    cbz x0, 9f
+    mov x21, x0
+    stp x19, x20, [x21, #EX_CLASS]
+    mov x0, x20
+    bl _str_len
+    str x0, [x21, #EX_MLEN]
+    mov x9, #V_INT
+    stp x9, xzr, [x21, #EX_CODE]
+    str xzr, [x21, #EX_CODE + 16]
+    stp xzr, xzr, [x21, #EX_PREV]
+    str xzr, [x21, #EX_PREV + 16]
+    mov x0, x21
+9:  EPI
+
+// (t,a,b) _exc_new(class_cstr, argv, argc) — new <Exception>($message = "",
+// $code = 0, $previous = null)
+FN _exc_new
+    PRO
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x0, #EX_SIZE
+    bl _arena_alloc
+    cbz x0, 9f
+    mov x22, x0
+    str x19, [x22, #EX_CLASS]
+    LA x0, l_x_empty
+    mov x1, #0
+    cbz x21, 1f
+    ldp x0, x1, [x20]
+    ldr x2, [x20, #16]
+    bl _val_to_str
+    bl _arena_dup
+    cbnz x0, 1f
+    LA x0, l_x_empty
+    mov x1, #0
+1:  stp x0, x1, [x22, #EX_MSG]
+    mov x9, #V_INT
+    stp x9, xzr, [x22, #EX_CODE]
+    str xzr, [x22, #EX_CODE + 16]
+    cmp x21, #2
+    b.lo 2f
+    ldp x9, x10, [x20, #SLOT_SIZE]
+    ldr x11, [x20, #SLOT_SIZE + 16]
+    stp x9, x10, [x22, #EX_CODE]
+    str x11, [x22, #EX_CODE + 16]
+2:  stp xzr, xzr, [x22, #EX_PREV]
+    str xzr, [x22, #EX_PREV + 16]
+    cmp x21, #3
+    b.lo 3f
+    ldp x9, x10, [x20, #(2 * SLOT_SIZE)]
+    ldr x11, [x20, #(2 * SLOT_SIZE + 16)]
+    stp x9, x10, [x22, #EX_PREV]
+    str x11, [x22, #EX_PREV + 16]
+3:  mov x0, #V_OBJECT
+    mov x1, #OBJ_EXCEPTION
+    mov x2, x22
+    EPI
+9:  ERR "Out of memory"
+    NULL3
+    EPI
+
+// ===========================================================================
+//  D6: statements — closure bodies and @php blocks
+//
+//  Statements run straight from the source like expressions. Ls_stmt runs
+//  one and returns a completion code; constructs that may have to resume
+//  after an inner statement (blocks, loops, if/else chains, try) find the
+//  extent of their parts lexically first (Ls_match / Ls_scan_to /
+//  Ls_skip_stmt: brackets, strings and comments), so a statement that
+//  stops early (break, continue, return, an exception) never leaves the
+//  cursor stranded.
+// ===========================================================================
+
+.equ SC_NORMAL, 0                   /* cursor after the statement */
+.equ SC_BREAK,  1                   /* T_stmt_lvl = levels still to leave */
+.equ SC_CONT,   2
+.equ SC_RET,    3                   /* T_stmt_ret = the value */
+.equ SC_ERR,    4                   /* an error / exception is pending */
+
+// branch to \target when the identifier at (x20, x21) is \word
+.macro IFKW word, target
+    mov x0, x20
+    mov x1, x21
+    LSTR x2, "\word"
+    bl Lx_ieq
+    cbnz x0, \target
+.endm
+
+// void Ls_str() — leaf; at a quote: past the closing one (\ escapes)
+Ls_str:
+    ldrb w10, [x27], #1
+1:  cmp x27, x28
+    b.hs 9f
+    ldrb w9, [x27], #1
+    cmp w9, #92
+    b.ne 2f
+    cmp x27, x28
+    b.hs 9f
+    add x27, x27, #1
+    b 1b
+2:  cmp w9, w10
+    b.ne 1b
+9:  ret
+
+// void Ls_match() — at an opening bracket ( [ {: past its matching closer
+Ls_match:
+    PRO
+    mov x19, #0                     // depth
+1:  cmp x27, x28
+    b.hs 9f
+    ldrb w9, [x27]
+    cmp w9, #39
+    b.eq 3f
+    cmp w9, #34
+    b.eq 3f
+    cmp w9, #47
+    b.eq 4f
+    cmp w9, #35
+    b.eq 4f
+    cmp w9, #40
+    b.eq 5f
+    cmp w9, #91
+    b.eq 5f
+    cmp w9, #123
+    b.eq 5f
+    cmp w9, #41
+    b.eq 6f
+    cmp w9, #93
+    b.eq 6f
+    cmp w9, #125
+    b.eq 6f
+2:  add x27, x27, #1
+    b 1b
+3:  bl Ls_str
+    b 1b
+4:  mov x20, x27                    // a comment?
+    bl Lx_ws
+    cmp x27, x20
+    b.eq 2b
+    b 1b
+5:  add x19, x19, #1
+    b 2b
+6:  add x27, x27, #1
+    subs x19, x19, #1
+    b.gt 1b
+9:  EPI
+
+// void Ls_scan_to(ch) — to the first ch outside brackets, strings and
+// comments (not consumed), or to an unmatched closing bracket / the end
+Ls_scan_to:
+    PRO
+    mov w20, w0
+    mov x19, #0
+1:  cmp x27, x28
+    b.hs 9f
+    ldrb w9, [x27]
+    cbnz x19, 11f
+    cmp w9, w20
+    b.eq 9f
+11: cmp w9, #39
+    b.eq 3f
+    cmp w9, #34
+    b.eq 3f
+    cmp w9, #47
+    b.eq 4f
+    cmp w9, #35
+    b.eq 4f
+    cmp w9, #40
+    b.eq 5f
+    cmp w9, #91
+    b.eq 5f
+    cmp w9, #123
+    b.eq 5f
+    cmp w9, #41
+    b.eq 6f
+    cmp w9, #93
+    b.eq 6f
+    cmp w9, #125
+    b.eq 6f
+2:  add x27, x27, #1
+    b 1b
+3:  bl Ls_str
+    b 1b
+4:  mov x21, x27
+    bl Lx_ws
+    cmp x27, x21
+    b.eq 2b
+    b 1b
+5:  add x19, x19, #1
+    b 2b
+6:  cbz x19, 9f
+    sub x19, x19, #1
+    b 2b
+9:  EPI
+
+// void Ls_skip_stmt() — past one statement, without running it
+Ls_skip_stmt:
+    PRO
+    bl Lx_ws
+    cmp x27, x28
+    b.hs 99f
+    PEEK w9, 0
+    cmp w9, #123
+    b.ne 1f
+    bl Ls_match
+    b 99f
+1:  cmp w9, #59
+    b.ne 2f
+    add x27, x27, #1
+    b 99f
+2:  mov x19, x27
+    bl Lx_name
+    cbz x1, 80f
+    mov x20, x0
+    mov x21, x1
+    IFKW "if", 10f
+    IFKW "while", 20f
+    IFKW "for", 20f
+    IFKW "foreach", 20f
+    IFKW "switch", 20f
+    IFKW "do", 30f
+    IFKW "try", 40f
+    b 80f
+10: bl Ls_skip_paren_stmt
+11: LSTR x0, "elseif"
+    bl Lx_kw
+    cbz x0, 12f
+    bl Ls_skip_paren_stmt
+    b 11b
+12: LSTR x0, "else"
+    bl Lx_kw
+    cbz x0, 99f
+    bl Ls_skip_stmt
+    b 99f
+20: bl Ls_skip_paren_stmt
+    b 99f
+30: bl Ls_skip_stmt
+    LSTR x0, "while"
+    bl Lx_kw
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #40
+    b.ne 31f
+    bl Ls_match
+31: bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 99f
+    add x27, x27, #1
+    b 99f
+40: bl Ls_skip_brace
+41: LSTR x0, "catch"
+    bl Lx_kw
+    cbz x0, 42f
+    bl Ls_skip_paren
+    bl Ls_skip_brace
+    b 41b
+42: LSTR x0, "finally"
+    bl Lx_kw
+    cbz x0, 99f
+    bl Ls_skip_brace
+    b 99f
+80: mov x27, x19                    // an expression statement
+    mov w0, #59
+    bl Ls_scan_to
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 99f
+    add x27, x27, #1
+99: EPI
+
+// void Ls_skip_paren() / Ls_skip_brace() — past a ( … ) / { … } if one is next
+Ls_skip_paren:
+    mov w0, #40
+    b 1f
+Ls_skip_brace:
+    mov w0, #123
+1:  PRO
+    mov w19, w0
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, w19
+    b.ne 9f
+    bl Ls_match
+9:  EPI
+
+// void Ls_skip_paren_stmt() — past "( … ) statement"
+Ls_skip_paren_stmt:
+    PRO
+    bl Ls_skip_paren
+    bl Ls_skip_stmt
+    EPI
+
+// code Ls_block() — cursor at '{': run the block's statements; the cursor
+// ends after its '}' whatever the outcome
+Ls_block:
+    PRO
+    mov x22, x28
+    mov x20, x27
+    bl Ls_match
+    mov x19, x27                    // after the '}'
+    ldrb w9, [x27, #-1]
+    cmp w9, #125
+    b.ne 7f
+    cmp x19, x20
+    b.ls 7f
+    add x27, x20, #1
+    sub x28, x19, #1                // statements end at the '}'
+1:  bl Lx_ws
+    cmp x27, x28
+    b.hs 8f
+    bl Ls_stmt
+    cbnz x0, 9f
+    TLDG x9, T_val_error
+    cbz x9, 1b
+    mov x0, #SC_ERR
+    b 9f
+7:  ERR "syntax error, unexpected end of file"
+    mov x0, #SC_ERR
+    b 9f
+8:  mov x0, #SC_NORMAL
+9:  mov x27, x19
+    mov x28, x22
+    EPI
+
+// (t,a,b) Ls_run_body(ptr, len) — a closure's { body }: the value of its
+// `return`, or null
+Ls_run_body:
+    ENTER
+    mov x27, x0
+    add x28, x0, x1
+    TLDG x19, T_expr_skip
+    SKIP_OFF
+    bl Ls_block
+    TSTG x19, T_expr_skip, x9
+    cmp x0, #SC_RET
+    b.ne 1f
+    TLA x9, T_stmt_ret
+    ldp x0, x1, [x9]
+    ldr x2, [x9, #16]
+    LEAVE
+1:  cbz x0, 2f
+    cmp x0, #SC_CONT
+    b.hi 2f
+    ERR "'break' not in the 'loop' or 'switch' context"
+2:  NULL3
+    LEAVE
+
+// code Ls_stmt() — run one statement (see above for the codes)
+Ls_stmt:
+    PRO
+    bl Lx_ws
+    cmp x27, x28
+    b.hs 90f
+    PEEK w9, 0
+    cmp w9, #59                     // ;
+    b.ne 1f
+    add x27, x27, #1
+    b 90f
+1:  cmp w9, #123                    // { block }
+    b.ne 2f
+    bl Ls_block
+    EPI
+2:  mov x19, x27
+    bl Lx_name
+    cbz x1, 50f
+    mov x20, x0
+    mov x21, x1
+    IFKW "if", 10f
+    IFKW "foreach", 11f
+    IFKW "while", 12f
+    IFKW "for", 13f
+    IFKW "do", 14f
+    IFKW "return", 15f
+    IFKW "break", 16f
+    IFKW "continue", 17f
+    IFKW "try", 18f
+    b 50f
+10: bl Ls_if
+    EPI
+11: bl Ls_foreach
+    EPI
+12: bl Ls_while
+    EPI
+13: bl Ls_for
+    EPI
+14: bl Ls_do
+    EPI
+15: bl Ls_return
+    EPI
+16: mov x0, #SC_BREAK
+    bl Ls_brkc
+    EPI
+17: mov x0, #SC_CONT
+    bl Ls_brkc
+    EPI
+18: bl Ls_try
+    EPI
+50: mov x27, x19                    // an expression statement
+    bl Lx_or
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    bl Lx_ws
+    cmp x27, x28
+    b.hs 90f
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 51f
+    add x27, x27, #1
+    b 90f
+51: ERR "syntax error, expected ';'"
+94: mov x0, #SC_ERR
+    EPI
+90: mov x0, #SC_NORMAL
+    EPI
+
+// truth Ls_cond() — "( expr )": 1/0, or -1 when an error is pending
+Ls_cond:
+    PRO
+    mov w0, #40
+    bl Lx_expect
+    cbz x0, 9f
+    bl Lx_or
+    SAVE3
+    mov w0, #41
+    bl Lx_expect
+    TLDG x9, T_val_error
+    cbnz x9, 9f
+    LOAD3
+    bl _val_truthy
+    cmp x0, #0
+    cset x0, ne
+    EPI
+9:  mov x0, #-1
+    EPI
+
+// action Ls_loopctl(code) — leaf; after a loop body: -1 next iteration,
+// 0 leave the loop normally, else the code to propagate
+Ls_loopctl:
+    cbz x0, 8f
+    cmp x0, #SC_CONT
+    b.hi 9f
+    TLDG x9, T_stmt_lvl
+    cmp x9, #1
+    b.le 1f
+    sub x9, x9, #1                  // break 2 / continue 2: an outer loop's
+    TSTG x9, T_stmt_lvl, x10
+    ret
+1:  cmp x0, #SC_BREAK
+    b.ne 8f
+    mov x0, #0
+    ret
+8:  mov x0, #-1
+9:  ret
+
+// if (c) s [elseif (c) s]* [else s]
+Ls_if:
+    PRO
+1:  bl Ls_cond
+    tbnz x0, #63, 94f
+    cbz x0, 5f
+    bl Ls_stmt
+    cbnz x0, 99f
+2:  LSTR x0, "elseif"               // skip the rest of the chain
+    bl Lx_kw
+    cbz x0, 3f
+    bl Ls_skip_paren_stmt
+    b 2b
+3:  LSTR x0, "else"
+    bl Lx_kw
+    cbz x0, 90f
+    bl Ls_skip_stmt
+    b 90f
+5:  bl Ls_skip_stmt
+    LSTR x0, "elseif"
+    bl Lx_kw
+    cbnz x0, 1b
+    LSTR x0, "else"
+    bl Lx_kw
+    cbz x0, 90f
+    bl Ls_stmt                      // (else if … is an if statement)
+    b 99f
+90: mov x0, #SC_NORMAL
+    b 99f
+94: mov x0, #SC_ERR
+99: EPI
+
+// while (c) s
+//   x19 '('  x20 body  x21 after the body
+Ls_while:
+    PRO
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #40
+    b.ne 93f
+    mov x19, x27
+    bl Ls_match
+    mov x20, x27
+    bl Ls_skip_stmt
+    mov x21, x27
+1:  mov x27, x19
+    bl Ls_cond
+    tbnz x0, #63, 94f
+    cbz x0, 90f
+    mov x27, x20
+    bl Ls_stmt
+    bl Ls_loopctl
+    tbnz x0, #63, 1b
+    cbnz x0, 99f
+90: mov x27, x21
+    mov x0, #SC_NORMAL
+    b 99f
+93: ERR "syntax error, unexpected token"
+94: mov x0, #SC_ERR
+99: EPI
+
+// do s while (c);
+//   x19 '('  x20 body  x21 after the statement
+Ls_do:
+    PRO
+    bl Lx_ws
+    mov x20, x27
+    bl Ls_skip_stmt
+    LSTR x0, "while"
+    bl Lx_kw
+    cbz x0, 93f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #40
+    b.ne 93f
+    mov x19, x27
+    bl Ls_match
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 93f
+    add x27, x27, #1
+    mov x21, x27
+1:  mov x27, x20
+    bl Ls_stmt
+    bl Ls_loopctl
+    tbnz x0, #63, 2f
+    cbnz x0, 99f
+    b 90f
+2:  mov x27, x19
+    bl Ls_cond
+    tbnz x0, #63, 94f
+    cbnz x0, 1b
+90: mov x27, x21
+    mov x0, #SC_NORMAL
+    b 99f
+93: ERR "syntax error, unexpected token"
+94: mov x0, #SC_ERR
+99: EPI
+
+// (t,a,b, any) Ls_exprs(term) — "e1, e2, … term": the last value, any = 0
+// when the list is empty; the terminator is consumed
+Ls_exprs:
+    PRO
+    mov w22, w0
+    mov x23, #0
+    NULL3
+    SAVE3
+1:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, w22
+    b.eq 8f
+    bl Lx_or
+    SAVE3
+    mov x23, #1
+    TLDG x9, T_val_error
+    cbnz x9, 9f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #44
+    b.ne 2f
+    add x27, x27, #1
+    b 1b
+2:  cmp w9, w22
+    b.eq 8f
+    ERR "syntax error, unexpected token"
+    b 9f
+8:  add x27, x27, #1
+9:  LOAD3
+    mov x3, x23
+    EPI
+
+// for (init; cond; step) s
+//   x19 cond  x22 step  x20 body  x21 after the body
+Ls_for:
+    PRO
+    mov w0, #40
+    bl Lx_expect
+    cbz x0, 94f
+    mov w0, #59
+    bl Ls_exprs
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    mov x19, x27
+    mov w0, #59
+    bl Ls_scan_to
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 93f
+    add x27, x27, #1
+    mov x22, x27
+    mov w0, #41
+    bl Ls_scan_to
+    PEEK w9, 0
+    cmp w9, #41
+    b.ne 93f
+    add x27, x27, #1
+    mov x20, x27
+    bl Ls_skip_stmt
+    mov x21, x27
+1:  mov x27, x19
+    mov w0, #59
+    bl Ls_exprs
+    mov x23, x3
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    cbz x23, 2f                     // no condition: true
+    bl _val_truthy
+    cbz x0, 90f
+2:  mov x27, x20
+    bl Ls_stmt
+    bl Ls_loopctl
+    tbnz x0, #63, 3f
+    cbnz x0, 99f
+    b 90f
+3:  mov x27, x22
+    mov w0, #41
+    bl Ls_exprs
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    b 1b
+90: mov x27, x21
+    mov x0, #SC_NORMAL
+    b 99f
+93: ERR "syntax error, unexpected token"
+94: mov x0, #SC_ERR
+99: EPI
+
+// foreach (expr as [$k =>] $v) s — over an array (a snapshot: the array
+// loses its owner, so writes made by the body copy it) or an object's items
+//   x19..x20 value target  x21..x22 key target (x21 0: none)  x23 body
+//   x24 after the body  x25 ARR*  x26 index  [sp] the subject  [sp+24] entry
+Ls_foreach:
+    PRO
+    sub sp, sp, #32
+    mov w0, #40
+    bl Lx_expect
+    cbz x0, 94f
+    bl Lx_or
+    stp x0, x1, [sp]
+    str x2, [sp, #16]
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    LSTR x0, "as"
+    bl Lx_kw
+    cbz x0, 93f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #38
+    b.eq 95f
+    mov x19, x27
+    mov w0, #61                     // the '=' of =>
+    bl Ls_scan_to
+    mov x20, x27
+    mov x21, #0
+    PEEK w9, 0
+    cmp w9, #61
+    b.ne 1f
+    PEEK w10, 1
+    cmp w10, #62
+    b.ne 93f
+    mov x21, x19                    // that was the key
+    mov x22, x20
+    add x27, x27, #2
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #38
+    b.eq 95f
+    mov x19, x27
+    mov w0, #41
+    bl Ls_scan_to
+    mov x20, x27
+1:  PEEK w9, 0
+    cmp w9, #41
+    b.ne 93f
+    add x27, x27, #1
+    mov x23, x27
+    bl Ls_skip_stmt
+    mov x24, x27
+    ldr x9, [sp]
+    cmp x9, #V_ARRAY
+    b.ne 90f                        // PHP warns and skips the loop
+    ldr x25, [sp, #8]
+    ldr x9, [x25, #ARR_FLAGS]
+    tst x9, #ARRF_OBJMASK
+    b.ne 2f
+    str xzr, [x25, #ARR_OWNER]
+2:  mov x26, #0
+3:  ldr x9, [x25, #ARR_COUNT]
+    cmp x26, x9
+    b.hs 90f
+    ldr x10, [x25, #ARR_ENTRIES]
+    mov x11, #ENT_SIZE
+    madd x10, x26, x11, x10
+    str x10, [sp, #24]
+    add x26, x26, #1
+    cbz x21, 4f
+    mov x0, x21
+    mov x1, x22
+    ldp x2, x3, [x10, #ENT_KEY]
+    ldr x4, [x10, #ENT_KEY + 16]
+    bl Lx_store_lv
+    ldr x10, [sp, #24]
+4:  mov x0, x19
+    mov x1, x20
+    ldp x2, x3, [x10, #ENT_VAL]
+    ldr x4, [x10, #ENT_VAL + 16]
+    bl Lx_store_lv
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    mov x27, x23
+    bl Ls_stmt
+    bl Ls_loopctl
+    tbnz x0, #63, 3b
+    cbnz x0, 99f
+90: mov x27, x24
+    mov x0, #SC_NORMAL
+    b 99f
+95: ERR "foreach by reference is not supported"
+    b 94f
+93: ERR "syntax error, unexpected token"
+94: mov x0, #SC_ERR
+99: add sp, sp, #32
+    EPI
+
+// return [expr];
+Ls_return:
+    PRO
+    NULL3
+    SAVE3
+    bl Lx_ws
+    cmp x27, x28
+    b.hs 2f
+    PEEK w9, 0
+    cmp w9, #59
+    b.eq 1f
+    bl Lx_or
+    SAVE3
+    TLDG x9, T_val_error
+    cbnz x9, 94f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 2f
+1:  add x27, x27, #1
+2:  TLA x0, T_stmt_ret
+    mov x1, x19
+    mov x2, x20
+    mov x3, x21
+    bl Lx_put
+    mov x0, #SC_RET
+    EPI
+94: mov x0, #SC_ERR
+    EPI
+
+// code Ls_brkc(code) — break [n]; / continue [n];
+Ls_brkc:
+    PRO
+    mov x19, x0
+    mov x20, #1
+    bl Lx_ws
+    PEEK w9, 0
+    sub w10, w9, #48
+    cmp w10, #9
+    b.hi 1f
+    bl Lx_num
+    mov x20, x1
+    cmp x20, #1
+    b.ge 1f
+    mov x20, #1
+1:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #59
+    b.ne 2f
+    add x27, x27, #1
+2:  TSTG x20, T_stmt_lvl, x9
+    mov x0, x19
+    EPI
+
+// try { … } [catch (A|B $e) { … }]* [finally { … }]
+//   x19 code  x20 1 once a catch ran  x21 this catch matches
+//   x22/x23 the catch variable  [sp] the pending state across finally
+Ls_try:
+    PRO
+    sub sp, sp, #64
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #123
+    b.ne 93f
+    bl Ls_block
+    mov x19, x0
+    mov x20, #0
+1:  LSTR x0, "catch"
+    bl Lx_kw
+    cbz x0, 5f
+    mov w0, #40
+    bl Lx_expect
+    cbz x0, 94f
+    mov x21, #0
+2:  bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #92
+    b.ne 21f
+    add x27, x27, #1
+21: bl Lx_qname
+    cbz x1, 93f
+    cmp x19, #SC_ERR
+    b.ne 22f
+    cbnz x20, 22f
+    cbnz x21, 22f
+    mov x2, x1
+    mov x1, x0
+    TLDG x0, T_val_exc
+    bl _exc_is_a
+    mov x21, x0
+22: bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #124                    // |
+    b.ne 23f
+    add x27, x27, #1
+    b 2b
+23: mov x22, #0
+    cmp w9, #36                     // $e (optional since PHP 8)
+    b.ne 24f
+    add x27, x27, #1
+    bl Lx_name
+    mov x22, x0
+    mov x23, x1
+24: mov w0, #41
+    bl Lx_expect
+    cbz x0, 94f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #123
+    b.ne 93f
+    cbz x21, 3f
+    mov x20, #1                     // this catch handles it
+    bl _exc_current
+    mov x24, x0
+    bl _val_clear_error
+    cbz x22, 25f
+    mov x0, x22
+    mov x1, x23
+    bl _var_slot
+    mov x1, #V_OBJECT
+    mov x2, #OBJ_EXCEPTION
+    mov x3, x24
+    bl Lx_put
+25: bl Ls_block
+    mov x19, x0
+    b 1b
+3:  bl Ls_match
+    b 1b
+5:  LSTR x0, "finally"
+    bl Lx_kw
+    cbz x0, 90f
+    bl Lx_ws
+    PEEK w9, 0
+    cmp w9, #123
+    b.ne 93f
+    TLDG x9, T_val_error            // keep what is pending
+    TLDG x10, T_val_exc
+    stp x9, x10, [sp]
+    TLDG x9, T_val_exc_obj
+    TLDG x10, T_stmt_lvl
+    stp x9, x10, [sp, #16]
+    TLA x9, T_stmt_ret
+    ldp x10, x11, [x9]
+    ldr x12, [x9, #16]
+    stp x10, x11, [sp, #32]
+    str x12, [sp, #48]
+    bl _val_clear_error
+    bl Ls_block
+    cbnz x0, 99f                    // the finally block's own outcome wins
+    ldp x9, x10, [sp]
+    TSTG x9, T_val_error, x11
+    TSTG x10, T_val_exc, x11
+    ldp x9, x10, [sp, #16]
+    TSTG x9, T_val_exc_obj, x11
+    TSTG x10, T_stmt_lvl, x11
+    TLA x9, T_stmt_ret
+    ldp x10, x11, [sp, #32]
+    ldr x12, [sp, #48]
+    stp x10, x11, [x9]
+    str x12, [x9, #16]
+90: mov x0, x19
+    b 99f
+93: ERR "syntax error, unexpected token"
+94: mov x0, #SC_ERR
+99: add sp, sp, #64
+    EPI

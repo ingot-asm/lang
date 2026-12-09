@@ -205,7 +205,25 @@ FN _call_function
     mov r12, rsi
     mov r13, rdx
     mov r14, rcx
-    LA r15, _blade_functions
+    cmp r12, 4                      # D5: DB::… — the DB facade
+    jbe 0f                          # (Database/Connection)
+    movzx eax, byte ptr [rbx]
+    or eax, 0x20
+    cmp eax, 'd'
+    jne 0f
+    movzx eax, byte ptr [rbx + 1]
+    or eax, 0x20
+    cmp eax, 'b'
+    jne 0f
+    cmp word ptr [rbx + 2], 0x3a3a  # "::"
+    jne 0f
+    lea rdi, [rbx + 4]
+    lea rsi, [r12 - 4]
+    mov rdx, r13
+    mov rcx, r14
+    call _db_facade
+    LEAVE
+0:  LA r15, _blade_functions
 1:  mov rdx, qword ptr [r15]
     test rdx, rdx
     jz 8f
@@ -234,10 +252,26 @@ FN _call_method
     mov r13, rdx
     mov qword ptr [rsp], rcx
     mov qword ptr [rsp + 8], r8
-    cmp qword ptr [rbx], V_OBJECT
+    cmp qword ptr [rbx], V_ARRAY        # D6: a Collection (Support/Collection)
+    jne 7f
+    mov rax, qword ptr [rbx + 8]
+    test byte ptr [rax + ARR_FLAGS], ARRF_COLL
+    jz 8f
+    call _coll_method                   # same arguments
+    LEAVE
+7:  cmp qword ptr [rbx], V_OBJECT
     jne 8f
     mov r14, qword ptr [rbx + 8]    # class id
-    LA r15, h_methods
+    cmp r14, OBJ_DBCONN             # D5: a database connection
+    jne 0f
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, qword ptr [rsp]
+    mov r8, qword ptr [rsp + 8]
+    call _db_method
+    LEAVE
+0:  LA r15, h_methods
 1:  mov rax, qword ptr [r15]
     test rax, rax
     jz 8f
@@ -447,11 +481,20 @@ h_methods:
     .quad OBJ_TRANSLATOR, hm_choice, _tm_choice
     .quad OBJ_TRANSLATOR, hm_has, _tm_has
     .quad OBJ_TRANSLATOR, hm_get_locale, _apm_get_locale
+    # D6: exception objects (catch ($e), new Exception(...))
+    .quad OBJ_EXCEPTION, hm_get_message, _exm_get_message
+    .quad OBJ_EXCEPTION, hm_get_code, _exm_get_code
+    .quad OBJ_EXCEPTION, hm_get_previous, _exm_get_previous
     .quad 0, 0, 0
 
 SECTION_CSTRING
 hp_attributes:       .asciz "attributes"
-hm_merge:             .asciz "merge"
+hm_merge:            .asciz "merge"
+hm_get_message:      .asciz "getmessage"
+h_cls_coll:          .asciz "Illuminate\\Support\\Collection"
+h_cls_sqlconn:       .asciz "Illuminate\\Database\\SQLiteConnection"
+hm_get_code:         .asciz "getcode"
+hm_get_previous:     .asciz "getprevious"
 hm_any:               .asciz "any"
 hm_count:             .asciz "count"
 hm_get_bag:           .asciz "getbag"
@@ -1184,9 +1227,123 @@ HANDLER _bf_is_array
     mov rax, qword ptr [rbx + 8]
     mov rcx, qword ptr [rax + ARR_FLAGS]
     xor eax, eax
-    test rcx, ARRF_OBJECT
+    test rcx, ARRF_OBJMASK              # stdClass, Collection: objects
     sete al
     jmp Lh_bool
+
+# D6: is_object($v) — stdClass, Collection, builtin objects
+HANDLER _bf_is_object
+    NEED 1
+    mov rdi, qword ptr [rbx]
+    mov rsi, qword ptr [rbx + 8]
+    call h_is_object
+    jmp Lh_bool
+
+# D6: is_callable($v) — closures, and strings naming a known function
+HANDLER _bf_is_callable
+    NEED 1
+    mov rax, qword ptr [rbx]
+    mov rcx, qword ptr [rbx + 8]
+    cmp rax, V_OBJECT
+    jne 1f
+    xor eax, eax
+    cmp rcx, OBJ_CLOSURE
+    sete al
+    jmp Lh_bool
+1:  cmp rax, V_STR
+    jne Lh_false
+    mov r13, rcx
+    mov r14, qword ptr [rbx + 16]
+    LA r15, _blade_functions
+2:  mov rdx, qword ptr [r15]
+    test rdx, rdx
+    jz Lh_false
+    mov rdi, r13
+    mov rsi, r14
+    call _h_ieq
+    test rax, rax
+    jnz Lh_true
+    add r15, 16
+    jmp 2b
+
+# D6: get_class($obj) — the class name of an object
+HANDLER _bf_get_class
+    NEED 1
+    mov rax, qword ptr [rbx]
+    mov rcx, qword ptr [rbx + 8]
+    mov rdx, qword ptr [rbx + 16]
+    cmp rax, V_ARRAY
+    jne 3f
+    mov r8, qword ptr [rcx + ARR_FLAGS]
+    test r8, ARRF_COLL
+    jnz 1f
+    test r8, ARRF_OBJECT
+    jnz 2f
+    jmp 9f
+1:  LA rdi, h_cls_coll
+    jmp 8f
+2:  LSTR rdi, "stdClass"
+    jmp 8f
+3:  cmp rax, V_OBJECT
+    jne 9f
+    cmp rcx, OBJ_EXCEPTION
+    jne 4f
+    mov rdi, qword ptr [rdx + EX_CLASS]
+    jmp 8f
+4:  cmp rcx, OBJ_CLOSURE
+    jne 5f
+    LSTR rdi, "Closure"
+    jmp 8f
+5:  cmp rcx, OBJ_DBCONN
+    jne 9f
+    LA rdi, h_cls_sqlconn
+8:  mov r13, rdi
+    call _str_len
+    mov rdx, rax
+    mov rax, r13
+    jmp Lh_str
+9:  LSTR rdi, "TypeError"
+    LSTR rsi, "get_class(): Argument #1 ($object) must be of type object"
+    call _val_throw
+    jmp Lh_null
+
+# bool h_is_object(t, a) — leaf
+h_is_object:
+    cmp rdi, V_ARRAY
+    jne 1f
+    xor eax, eax
+    test qword ptr [rsi + ARR_FLAGS], ARRF_OBJMASK
+    setne al
+    ret
+1:  lea rcx, [rdi - V_HTML]             # HtmlString, tables, rows, objects
+    xor eax, eax
+    cmp rcx, (V_OBJECT - V_HTML)
+    setbe al
+    ret
+
+# ---------------------------------------------------------------------------
+#  D6: exception objects (OBJ_EXCEPTION, b = EXC*) — (recv_slot, argv, argc)
+# ---------------------------------------------------------------------------
+FN _exm_get_message
+    mov r9, qword ptr [rdi + 16]
+    mov eax, V_STR
+    mov rdx, qword ptr [r9 + EX_MSG]
+    mov rcx, qword ptr [r9 + EX_MLEN]
+    ret
+
+FN _exm_get_code
+    mov r9, qword ptr [rdi + 16]
+    mov rax, qword ptr [r9 + EX_CODE]
+    mov rdx, qword ptr [r9 + EX_CODE + 8]
+    mov rcx, qword ptr [r9 + EX_CODE + 16]
+    ret
+
+FN _exm_get_previous
+    mov r9, qword ptr [rdi + 16]
+    mov rax, qword ptr [r9 + EX_PREV]
+    mov rdx, qword ptr [r9 + EX_PREV + 8]
+    mov rcx, qword ptr [r9 + EX_PREV + 16]
+    ret
 
 HANDLER _bf_is_string
     NEED 1
@@ -1319,6 +1476,59 @@ Lh_keys_values:
 2:  mov rax, r14
     jmp Lh_arr
 
+# array_map(callback, array) — D5; one array: its keys are kept, as PHP
+# does; a null callback returns the array
+#   r13 the array, r14 the result, r15 entries left; V24 entry, V25 slot
+HANDLER _bf_array_map
+    NEED 2
+    ARR_ARG 1, r13
+    cmp qword ptr [rbx], V_NULL
+    jg 1f
+    mov rax, r13
+    jmp Lh_arr
+1:  mov rdi, qword ptr [r13 + ARR_COUNT]
+    inc rdi
+    call _arr_new
+    test rax, rax
+    jz Lh_oom
+    mov r14, rax
+    mov r15, qword ptr [r13 + ARR_COUNT]
+    mov rax, qword ptr [r13 + ARR_ENTRIES]
+    mov qword ptr [rsp + V24], rax
+2:  test r15, r15
+    jz 8f
+    mov rax, qword ptr [rsp + V24]
+    mov rdi, r14
+    mov rsi, qword ptr [rax + ENT_KEY]
+    mov rdx, qword ptr [rax + ENT_KEY + 8]
+    mov rcx, qword ptr [rax + ENT_KEY + 16]
+    call _arr_slot
+    mov qword ptr [rsp + V25], rax
+    ARG 0
+    mov rcx, qword ptr [rsp + V24]
+    add rcx, ENT_VAL
+    mov r8d, 1
+    call _val_call
+    cmp qword ptr fs:[T_val_error], 0
+    jne Lh_null
+    cmp rax, V_UNDEF
+    jne 3f
+    mov eax, V_NULL
+3:  cmp rax, V_ARRAY
+    jne 4f
+    mov qword ptr [rdx + ARR_OWNER], 0
+4:  mov r8, qword ptr [rsp + V25]
+    mov qword ptr [r8], rax
+    mov qword ptr [r8 + 8], rdx
+    mov qword ptr [r8 + 16], rcx
+    add qword ptr [rsp + V24], ENT_SIZE
+    dec r15
+    jmp 2b
+8:  mov rax, r14
+    mov r9, qword ptr [r13 + ARR_NEXT]  # the next free integer key, too
+    mov qword ptr [rax + ARR_NEXT], r9
+    jmp Lh_arr
+
 # array_merge(...arrays)
 HANDLER _bf_array_merge
     mov edi, 8
@@ -1443,11 +1653,28 @@ HANDLER _bf_array_reverse
     jmp Lh_arr
 
 # array_filter(array) — no callback: keeps truthy values, keys preserved
+# array_filter($array, $callback = null, $mode = 0) — D6: a callback gets
+# the value; mode 2 (ARRAY_FILTER_USE_KEY) the key, 1 (USE_BOTH) both
 HANDLER _bf_array_filter
     cmp r12, 1
-    jne Lh_err_args
+    jb Lh_err_args
+    cmp r12, 3
+    ja Lh_err_args
     ARR_ARG 0, r13
-    mov r15, qword ptr [r13 + ARR_COUNT]
+    mov qword ptr [rsp + V26], 0        # no callback
+    cmp r12, 2
+    jb 0f
+    cmp qword ptr [rbx + SLOT_SIZE], V_NULL
+    jle 0f
+    lea rax, [rbx + SLOT_SIZE]
+    mov qword ptr [rsp + V26], rax
+    mov qword ptr [rsp + V27], 0
+    cmp r12, 3
+    jb 0f
+    ARG 2
+    call _val_to_int
+    mov qword ptr [rsp + V27], rax
+0:  mov r15, qword ptr [r13 + ARR_COUNT]
     mov r14, qword ptr [r13 + ARR_ENTRIES]
     lea rdi, [r15 + 1]
     call _arr_new
@@ -1456,11 +1683,48 @@ HANDLER _bf_array_filter
     mov qword ptr [rsp + V24], rax
 1:  test r15, r15
     jz 3f
+    cmp qword ptr [rsp + V26], 0
+    jne 4f
     mov rdi, qword ptr [r14 + ENT_VAL]
     mov rsi, qword ptr [r14 + ENT_VAL + 8]
     mov rdx, qword ptr [r14 + ENT_VAL + 16]
     call _val_truthy
-    test rax, rax
+    jmp 5f
+4:  sub rsp, 48                         # the callback's arguments
+    lea rax, [r14 + ENT_VAL]
+    cmp qword ptr [rsp + 48 + V27], 2
+    jne 41f
+    lea rax, [r14 + ENT_KEY]            # the key only
+41: mov rcx, qword ptr [rax]
+    mov rdx, qword ptr [rax + 8]
+    mov rsi, qword ptr [rax + 16]
+    mov qword ptr [rsp], rcx
+    mov qword ptr [rsp + 8], rdx
+    mov qword ptr [rsp + 16], rsi
+    mov rcx, qword ptr [r14 + ENT_KEY]
+    mov rdx, qword ptr [r14 + ENT_KEY + 8]
+    mov rsi, qword ptr [r14 + ENT_KEY + 16]
+    mov qword ptr [rsp + 24], rcx
+    mov qword ptr [rsp + 32], rdx
+    mov qword ptr [rsp + 40], rsi
+    mov r8d, 1
+    cmp qword ptr [rsp + 48 + V27], 1
+    jne 42f
+    mov r8d, 2
+42: mov rcx, rsp
+    mov rax, qword ptr [rsp + 48 + V26]
+    mov rdi, qword ptr [rax]
+    mov rsi, qword ptr [rax + 8]
+    mov rdx, qword ptr [rax + 16]
+    call _val_call
+    add rsp, 48
+    mov rdi, rax
+    mov rsi, rdx
+    mov rdx, rcx
+    call _val_truthy
+    cmp qword ptr fs:[T_val_error], 0
+    jne 3f
+5:  test rax, rax
     jz 2f
     mov rdi, qword ptr [rsp + V24]
     mov rsi, r14

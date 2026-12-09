@@ -1,0 +1,17 @@
+42
+11
+3
+2
+"none"
+[3,4]
+[2,{},9,2]
+[{},"ab"]
+["w","xwy w"]
+{}
+7
+{"0":2,"1":4,"a":6}
+["A","B"]
+[1,2]
+[10,20,30]
+[5,[6,7]]
+ERROR DivisionByZeroError: Division by zero

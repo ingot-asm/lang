@@ -198,7 +198,27 @@ FN _call_function
     mov x20, x1
     mov x21, x2
     mov x22, x3
-    LA x23, _blade_functions
+    cmp x20, #4                     // D5: DB::… — the DB facade
+    b.ls 0f                         // (Database/Connection)
+    ldrb w9, [x19]
+    orr w9, w9, #0x20
+    cmp w9, #'d'
+    b.ne 0f
+    ldrb w9, [x19, #1]
+    orr w9, w9, #0x20
+    cmp w9, #'b'
+    b.ne 0f
+    ldrh w9, [x19, #2]
+    mov w10, #0x3a3a                // "::"
+    cmp w9, w10
+    b.ne 0f
+    add x0, x19, #4
+    sub x1, x20, #4
+    mov x2, x21
+    mov x3, x22
+    bl _db_facade
+    LEAVE
+0:  LA x23, _blade_functions
 1:  ldr x2, [x23]
     cbz x2, 8f
     mov x0, x19
@@ -227,10 +247,31 @@ FN _call_method
     mov x22, x3
     mov x23, x4
     ldr x9, [x19]
-    cmp x9, #V_OBJECT
+    cmp x9, #V_ARRAY                // D6: a Collection (Support/Collection)
+    b.ne 7f
+    ldr x10, [x19, #8]
+    ldr x10, [x10, #ARR_FLAGS]
+    tbz x10, #1, 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, x23
+    bl _coll_method
+    LEAVE
+7:  cmp x9, #V_OBJECT
     b.ne 8f
     ldr x24, [x19, #8]              // class id
-    LA x25, h_methods
+    cmp x24, #OBJ_DBCONN            // D5: a database connection
+    b.ne 0f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, x23
+    bl _db_method
+    LEAVE
+0:  LA x25, h_methods
 1:  ldr x9, [x25]
     cbz x9, 8f
     cmp x9, x24
@@ -436,11 +477,20 @@ h_methods:
     .quad OBJ_TRANSLATOR, hm_choice, _tm_choice
     .quad OBJ_TRANSLATOR, hm_has, _tm_has
     .quad OBJ_TRANSLATOR, hm_get_locale, _apm_get_locale
+    // D6: exception objects (catch ($e), new Exception(…))
+    .quad OBJ_EXCEPTION, hm_get_message, _exm_get_message
+    .quad OBJ_EXCEPTION, hm_get_code, _exm_get_code
+    .quad OBJ_EXCEPTION, hm_get_previous, _exm_get_previous
     .quad 0, 0, 0
 
 SECTION_CSTRING
 hp_attributes:       .asciz "attributes"
 hm_merge:            .asciz "merge"
+hm_get_message:      .asciz "getmessage"
+h_cls_coll:          .asciz "Illuminate\\Support\\Collection"
+h_cls_sqlconn:       .asciz "Illuminate\\Database\\SQLiteConnection"
+hm_get_code:         .asciz "getcode"
+hm_get_previous:     .asciz "getprevious"
 hm_any:              .asciz "any"
 hm_count:            .asciz "count"
 hm_get_bag:          .asciz "getbag"
@@ -1147,9 +1197,112 @@ HANDLER _bf_is_array
     b.ne Lh_false
     ldr x9, [x19, #8]
     ldr x9, [x9, #ARR_FLAGS]
-    tst x9, #ARRF_OBJECT
+    tst x9, #ARRF_OBJMASK           // stdClass, Collection: objects
     cset x0, eq
     b Lh_bool
+
+// D6: is_object($v) — stdClass, Collection, builtin objects
+HANDLER _bf_is_object
+    NEED 1
+    ldp x0, x1, [x19]
+    bl h_is_object
+    b Lh_bool
+
+// D6: is_callable($v) — closures, and strings naming a known function
+HANDLER _bf_is_callable
+    NEED 1
+    ldp x9, x10, [x19]
+    cmp x9, #V_OBJECT
+    b.ne 1f
+    cmp x10, #OBJ_CLOSURE
+    cset x0, eq
+    b Lh_bool
+1:  cmp x9, #V_STR
+    b.ne Lh_false
+    ldr x21, [x19, #16]
+    LA x22, _blade_functions
+2:  ldr x2, [x22]
+    cbz x2, Lh_false
+    mov x0, x10
+    mov x1, x21
+    bl _h_ieq
+    cbnz x0, Lh_true
+    ldr x10, [x19, #8]
+    add x22, x22, #16
+    b 2b
+
+// D6: get_class($obj) — the class name of an object
+HANDLER _bf_get_class
+    NEED 1
+    ldp x9, x10, [x19]
+    ldr x11, [x19, #16]
+    cmp x9, #V_ARRAY
+    b.ne 3f
+    ldr x12, [x10, #ARR_FLAGS]
+    tbnz x12, #1, 1f
+    tbnz x12, #0, 2f
+    b 9f
+1:  LA x0, h_cls_coll
+    b 8f
+2:  LSTR x0, "stdClass"
+    b 8f
+3:  cmp x9, #V_OBJECT
+    b.ne 9f
+    cmp x10, #OBJ_EXCEPTION
+    b.ne 4f
+    ldr x0, [x11, #EX_CLASS]
+    b 8f
+4:  cmp x10, #OBJ_CLOSURE
+    b.ne 5f
+    LSTR x0, "Closure"
+    b 8f
+5:  cmp x10, #OBJ_DBCONN
+    b.ne 9f
+    LA x0, h_cls_sqlconn
+8:  mov x19, x0
+    bl _str_len
+    mov x1, x0
+    mov x0, x19
+    b Lh_str
+9:  LSTR x0, "TypeError"
+    LSTR x1, "get_class(): Argument #1 ($object) must be of type object"
+    bl _val_throw
+    b Lh_null
+
+// bool h_is_object(t, a) — leaf
+h_is_object:
+    cmp x0, #V_ARRAY
+    b.ne 1f
+    ldr x9, [x1, #ARR_FLAGS]
+    tst x9, #ARRF_OBJMASK
+    cset x0, ne
+    ret
+1:  sub x9, x0, #V_HTML             // HtmlString, tables, rows, objects
+    cmp x9, #(V_OBJECT - V_HTML)
+    cset x0, ls
+    ret
+
+// ---------------------------------------------------------------------------
+//  D6: exception objects (OBJ_EXCEPTION, b = EXC*) — (recv_slot, argv, argc)
+// ---------------------------------------------------------------------------
+FN _exm_get_message
+    ldr x9, [x0, #16]
+    mov x0, #V_STR
+    ldr x1, [x9, #EX_MSG]
+    ldr x2, [x9, #EX_MLEN]
+    ret
+
+FN _exm_get_code
+    ldr x9, [x0, #16]
+    ldp x0, x1, [x9, #EX_CODE]
+    ldr x2, [x9, #EX_CODE + 16]
+    ret
+
+FN _exm_get_previous
+    ldr x9, [x0, #16]
+    ldp x0, x1, [x9, #EX_PREV]
+    ldr x2, [x9, #EX_PREV + 16]
+    ret
 
 HANDLER _bf_is_string
     NEED 1
@@ -1269,6 +1422,51 @@ Lh_keys_values:
 2:  mov x0, x22
     b Lh_arr
 
+// array_map(callback, array) — D5; one array: its keys are kept, as PHP
+// does; a null callback returns the array
+HANDLER _bf_array_map
+    NEED 2
+    ARR_ARG 1, x21
+    ldr x9, [x19]
+    cmp x9, #V_NULL
+    b.gt 1f
+    mov x0, x21
+    b Lh_arr
+1:  ldr x0, [x21, #ARR_COUNT]
+    add x0, x0, #1
+    bl _arr_new
+    cbz x0, Lh_oom
+    mov x22, x0
+    ldr x23, [x21, #ARR_COUNT]
+    ldr x24, [x21, #ARR_ENTRIES]
+2:  cbz x23, 8f
+    mov x0, x22
+    ldp x1, x2, [x24, #ENT_KEY]
+    ldr x3, [x24, #ENT_KEY + 16]
+    bl _arr_slot
+    mov x25, x0
+    ARG 0
+    add x3, x24, #ENT_VAL
+    mov x4, #1
+    bl _val_call
+    TLDG x9, T_val_error
+    cbnz x9, Lh_null
+    cmp x0, #V_UNDEF
+    b.ne 3f
+    mov x0, #V_NULL
+3:  cmp x0, #V_ARRAY
+    b.ne 4f
+    str xzr, [x1, #ARR_OWNER]
+4:  stp x0, x1, [x25]
+    str x2, [x25, #16]
+    add x24, x24, #ENT_SIZE
+    sub x23, x23, #1
+    b 2b
+8:  mov x0, x22
+    ldr x9, [x21, #ARR_NEXT]        // the next free integer key, too
+    str x9, [x0, #ARR_NEXT]
+    b Lh_arr
+
 // array_merge(...arrays)
 HANDLER _bf_array_merge
     mov x0, #8
@@ -1379,20 +1577,65 @@ HANDLER _bf_array_reverse
     b Lh_arr
 
 // array_filter(array) — no callback: keeps truthy values, keys preserved
+// array_filter($array, $callback = null, $mode = 0) — D6: a callback gets
+// the value; mode 2 (ARRAY_FILTER_USE_KEY) the key, 1 (USE_BOTH) both
 HANDLER _bf_array_filter
     cmp x20, #1
-    b.ne Lh_err_args
+    b.lo Lh_err_args
+    cmp x20, #3
+    b.hi Lh_err_args
     ARR_ARG 0, x21
-    ldr x23, [x21, #ARR_COUNT]
+    mov x26, #0                     // no callback
+    cmp x20, #2
+    b.lo 0f
+    ldr x9, [x19, #SLOT_SIZE]
+    cmp x9, #V_NULL
+    b.le 0f
+    add x26, x19, #SLOT_SIZE
+    mov x27, #0
+    cmp x20, #3
+    b.lo 0f
+    ARG 2
+    bl _val_to_int
+    mov x27, x0
+0:  ldr x23, [x21, #ARR_COUNT]
     ldr x25, [x21, #ARR_ENTRIES]
     add x0, x23, #1
     bl _arr_new
     cbz x0, Lh_oom
     mov x24, x0
 1:  cbz x23, 3f
+    cbnz x26, 4f
     ldp x0, x1, [x25, #ENT_VAL]
     ldr x2, [x25, #ENT_VAL + 16]
     bl _val_truthy
+    b 5f
+4:  sub sp, sp, #48                 // the callback's arguments
+    ldp x9, x10, [x25, #ENT_VAL]
+    ldr x11, [x25, #ENT_VAL + 16]
+    ldp x12, x13, [x25, #ENT_KEY]
+    ldr x14, [x25, #ENT_KEY + 16]
+    cmp x27, #2
+    b.ne 41f
+    mov x9, x12                     // the key only
+    mov x10, x13
+    mov x11, x14
+41: stp x9, x10, [sp]
+    str x11, [sp, #16]
+    stp x12, x13, [sp, #24]
+    str x14, [sp, #40]
+    mov x3, sp
+    mov x4, #1
+    cmp x27, #1
+    cinc x4, x4, eq
+    ldp x0, x1, [x26]
+    ldr x2, [x26, #16]
+    bl _val_call
+    add sp, sp, #48
+    bl _val_truthy
+    TLDG x9, T_val_error
+    cbnz x9, 3f
+5:
     cbz x0, 2f
     mov x0, x24
     mov x1, x25

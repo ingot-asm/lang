@@ -6,6 +6,9 @@
 #    (t,a,b) _expr_eval(ptr, len)        one expression, trailing input = error
 #    void    _expr_exec(ptr, len)        @php: statements separated by ';'
 #    void    _expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
+#    (t,a,b) _closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
+#    (t,a,b) _val_call(t,a,b, argv, argc)          D5: call a closure or a
+#                                        function named by a string
 #
 #  Local conventions
 #    r15 = cursor, r14 = end of input (arm64: x27/x28). They are the parser's
@@ -38,6 +41,12 @@ SECTION_DATA
 SECTION_CSTRING
 l_x_eol:    .byte 10, 0
 l_x_scalar: .asciz "scalar"
+l_x_empty:  .byte 0
+l_x_error:  .asciz "Error"
+l_x_coll_lc: .asciz "illuminate\\support\\collection"
+l_x_coll_c:  .asciz "Collection"
+l_x_cnf1:   .asciz "Class \""
+l_x_cnf2:   .asciz "\" not found"
 l_xc_inf: .asciz "inf"
 l_xc_nan: .asciz "nan"
 l_xc_m_pi: .asciz "m_pi"
@@ -58,6 +67,11 @@ l_xc_php_float_min: .asciz "php_float_min"
 l_xc_php_float_dig: .asciz "php_float_dig"
 l_xc_php_int_min: .asciz "php_int_min"
 l_xc_php_int_size: .asciz "php_int_size"
+l_xc_sort_regular: .asciz "sort_regular"           # D6
+l_xc_sort_numeric: .asciz "sort_numeric"
+l_xc_sort_string: .asciz "sort_string"
+l_xc_af_both: .asciz "array_filter_use_both"
+l_xc_af_key: .asciz "array_filter_use_key"
 l_xc_php_round_half_up: .asciz "php_round_half_up"
 l_xc_php_round_half_down: .asciz "php_round_half_down"
 l_xc_php_round_half_even: .asciz "php_round_half_even"
@@ -91,6 +105,11 @@ l_x_consts:
     .quad l_xc_php_round_half_down, 2, 0x2
     .quad l_xc_php_round_half_even, 2, 0x3
     .quad l_xc_php_round_half_odd, 2, 0x4
+    .quad l_xc_sort_regular, 2, 0
+    .quad l_xc_sort_numeric, 2, 1
+    .quad l_xc_sort_string, 2, 2
+    .quad l_xc_af_both, 2, 1
+    .quad l_xc_af_key, 2, 2
     .quad 0
 
 # ---------------------------------------------------------------------------
@@ -288,6 +307,8 @@ FN _expr_eval
     FULLEPI
 
 # void _expr_exec(ptr, len)
+# D6: statements (if, loops, try, return ...) run by Ls_stmt; a `return` or a
+# stray break/continue ends the block.
 FN _expr_exec
     FULL
     mov r15, rdi
@@ -298,21 +319,9 @@ FN _expr_exec
     cmp r15, r14
     jae 9f
     IF_ERR 9f
-    PEEK r8d, 0
-    cmp r8d, 59                     # ';'
-    jne 2f
-    inc r15
-    jmp 1b
-2:  call Lx_or
-    call Lx_ws
-    cmp r15, r14
-    jae 9f
-    PEEK r8d, 0
-    cmp r8d, 59
-    jne 3f
-    inc r15
-    jmp 1b
-3:  ERR "syntax error, expected ';'"
+    call Ls_stmt
+    test rax, rax
+    jz 1b
 9:  mov qword ptr fs:[T_expr_skip], rbx
     FULLEPI
 
@@ -997,7 +1006,13 @@ Lx_post:
     mov qword ptr [rbp + X22], 0
 1:  call Lx_ws
     PEEK r8d, 0
-    cmp r8d, 91                     # [
+    cmp r8d, 40                     # ( — D5: calling the value ($f(...))
+    jne 10f
+    ARG3
+    call Lx_vcall
+    SAVE3
+    jmp 1b
+10: cmp r8d, 91                     # [
     je 2f
     cmp r8d, 45                     # ->
     jne 11f
@@ -1509,6 +1524,8 @@ Lx_store_lv:
     mov r13, r8
     call Lx_ws
     PEEK r8d, 0
+    cmp r8d, 91                     # D6: [$a, 'k' => $b] destructuring
+    je Lx_list_lv
     cmp r8d, 36
     jne Ls_syntax
     inc r15
@@ -1621,6 +1638,90 @@ Ls_out:
     FULLEPI
 Ls_syntax:
     ERR "syntax error in assignment target"
+    jmp Ls_out
+
+# (in Lx_store_lv's frame) [lvalue, key => lvalue, , ...]: each element
+# stores the value's entry at its key (positions count from 0; missing:
+# null, as PHP after its warning)
+#   X22 position  X23 element start  X24 element end  X25/X26 the lvalue
+#   [rsp] the key  [rsp+24] the saved end of input
+Lx_list_lv:
+    sub rsp, 32
+    inc r15
+    mov qword ptr [rbp + X22], 0
+1:  call Lx_ws
+    cmp r15, r14
+    jae 9f
+    PEEK r8d, 0
+    cmp r8d, 93                     # ]
+    je 9f
+    cmp r8d, 44                     # , (a skipped position)
+    jne 2f
+    inc qword ptr [rbp + X22]
+    inc r15
+    jmp 1b
+2:  mov qword ptr [rbp + X23], r15
+    mov edi, 44
+    call Ls_scan_to
+    mov qword ptr [rbp + X24], r15
+    mov rax, qword ptr [rbp + X23]  # keyed?
+    mov qword ptr [rbp + X25], rax
+    mov qword ptr [rbp + X26], r15
+    mov qword ptr [rsp + 24], r14
+    mov r14, r15
+    mov r15, rax
+    mov edi, 61
+    call Ls_scan_to
+    cmp r15, qword ptr [rbp + X24]
+    jae 3f
+    PEEK r8d, 1
+    cmp r8d, 62
+    jne 3f
+    lea rax, [r15 + 2]
+    mov qword ptr [rbp + X25], rax
+    mov r14, r15
+    mov r15, qword ptr [rbp + X23]
+    call Lx_or
+    mov qword ptr [rsp], rax
+    mov qword ptr [rsp + 8], rdx
+    mov qword ptr [rsp + 16], rcx
+    jmp 4f
+3:  mov qword ptr [rsp], V_INT
+    mov rax, qword ptr [rbp + X22]
+    mov qword ptr [rsp + 8], rax
+    mov qword ptr [rsp + 16], 0
+    inc qword ptr [rbp + X22]
+4:  mov r14, qword ptr [rsp + 24]
+    IF_ERR 9f
+    mov edx, V_NULL                 # the value's entry
+    xor ecx, ecx
+    xor r8d, r8d
+    cmp rbx, V_ARRAY
+    jne 5f
+    mov rdi, r12
+    mov rsi, qword ptr [rsp]
+    mov rdx, qword ptr [rsp + 8]
+    mov rcx, qword ptr [rsp + 16]
+    call _arr_find
+    mov edx, V_NULL
+    xor ecx, ecx
+    xor r8d, r8d
+    test rax, rax
+    jz 5f
+    mov rdx, qword ptr [rax]
+    mov rcx, qword ptr [rax + 8]
+    mov r8, qword ptr [rax + 16]
+5:  mov rdi, qword ptr [rbp + X25]
+    mov rsi, qword ptr [rbp + X26]
+    call Lx_store_lv
+    IF_ERR 9f
+    mov r15, qword ptr [rbp + X24]
+    PEEK r8d, 0
+    cmp r8d, 44
+    jne 9f
+    inc r15
+    jmp 1b
+9:  add rsp, 32
     jmp Ls_out
 Ls_full:
     ERR "too many view variables"
@@ -2456,7 +2557,22 @@ Lx_namex:
     je Ln_call
     ERR "class constants are not supported"
     jmp Ln_null
-3:  call Lx_ws
+3:  IEQ_RBX "new"                   # D6: new, throw, static
+    test rax, rax
+    jz 31f
+    call Lx_new
+    EPI
+31: IEQ_RBX "throw"
+    test rax, rax
+    jz 32f
+    call Lx_throw
+    EPI
+32: IEQ_RBX "static"
+    test rax, rax
+    jz 33f
+    call Lx_static
+    EPI
+33: call Lx_ws
     PEEK r8d, 0
     cmp r8d, 40
     je Ln_callish
@@ -2524,7 +2640,17 @@ Ln_bool:
     xor ecx, ecx
     EPI
 Ln_callish:
-    IEQ_RBX "isset"
+    IEQ_RBX "fn"
+    test rax, rax
+    jz 0f
+    call Lx_arrow
+    EPI
+0:  IEQ_RBX "function"
+    test rax, rax
+    jz 0f
+    call Lx_closure
+    EPI
+0:  IEQ_RBX "isset"
     test rax, rax
     jz 1f
     call Lx_isset
@@ -2646,9 +2772,30 @@ Lx_args:
 # (t,a,b) Lx_fcall(name_ptr, name_len) — cursor at '('
 Lx_fcall:
     PRO
-    sub rsp, MAX_ARGS * SLOT_SIZE
     mov rbx, rdi
     mov r12, rsi
+    mov r13, r15                    # D6: name(...) — a first-class callable
+    inc r15
+    call Lx_ws
+    LSTR rdi, "..."
+    call Lx_at
+    test rax, rax
+    jz 1f
+    add r15, 3
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 41
+    jne 1f
+    inc r15
+    IF_SKIP 2f
+    mov rdi, rbx
+    mov rsi, r12
+    call Lx_named_closure
+    EPI
+2:  NULL3
+    EPI
+1:  mov r15, r13
+    sub rsp, MAX_ARGS * SLOT_SIZE
     mov rdi, rsp
     call Lx_args
     mov r13, rax
@@ -2688,6 +2835,469 @@ Lx_mcall:
     jmp 10f
 9:  NULL3
 10: EPI
+
+# (t,a,b) Lx_vcall(t,a,b callee) — cursor at '(': $f(...), (fn ...)(...)
+Lx_vcall:
+    PRO
+    sub rsp, MAX_ARGS * SLOT_SIZE + 32
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, rsp
+    call Lx_put                     # the callee at [rsp]
+    lea rdi, [rsp + 32]
+    call Lx_args
+    mov r13, rax
+    IF_SKIP 9f
+    IF_ERR 9f
+    mov rdi, qword ptr [rsp]
+    mov rsi, qword ptr [rsp + 8]
+    mov rdx, qword ptr [rsp + 16]
+    lea rcx, [rsp + 32]
+    mov r8, r13
+    call _val_call
+    jmp 10f
+9:  NULL3
+10: EPI
+
+# (t,a,b) _val_call(t,a,b, argv, argc) — call a callable value: a closure,
+# or a function named by a string ('strtoupper')
+FN _val_call
+    cmp rdi, V_OBJECT
+    jne 2f
+    cmp rsi, OBJ_CLOSURE
+    jne 8f
+    mov rdi, rdx
+    mov rsi, rcx
+    mov rdx, r8
+    jmp _closure_call
+2:  cmp rdi, V_STR
+    jne 8f
+    mov rdi, rsi
+    mov rsi, rdx
+    mov rdx, rcx
+    mov rcx, r8
+    jmp _call_function
+8:  sub rsp, 8
+    LSTR rdi, "Error"
+    LSTR rsi, "Value not callable"
+    call _val_throw
+    add rsp, 8
+    NULL3
+    ret
+
+# n Lx_params(buf) — D6 (from Lx_arrow): cursor at '(': the parameter list
+# into CLP_SIZE records at buf. Type hints, ?, |, & are skipped; defaults
+# are parsed with the skip flag up and kept as source. Cursor after ')'.
+# n = -1 on a syntax error (the caller reports it) or too many parameters.
+#   rbx count  r12 default start  r13 buf  X22 `...` read  X26 caller's skip flag
+Lx_params:
+    PRO
+    mov r13, rdi
+    mov rax, qword ptr fs:[T_expr_skip]
+    mov qword ptr [rbp + X26], rax
+    inc r15                         # (
+    xor ebx, ebx
+    mov qword ptr [rbp + X22], 0    # D6: `...` read (variadic)
+1:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 41                     # )
+    je 5f
+2:  call Lx_ws                      # type hints, ?, |, &
+    PEEK r8d, 0
+    cmp r8d, 36                     # $
+    je 3f
+    cmp r8d, 63                     # ?
+    je 21f
+    cmp r8d, 124                    # |
+    je 21f
+    cmp r8d, 38                     # &
+    je 21f
+    cmp r8d, 46                     # ... (D6: variadic: CLP_DEF = -1)
+    je 22f
+    mov edi, r8d
+    call Lx_isid0
+    test rax, rax
+    jz 80f
+    call Lx_qname
+    jmp 2b
+21: inc r15
+    jmp 2b
+22: PEEK r8d, 1
+    cmp r8d, 46
+    jne 80f
+    PEEK r8d, 2
+    cmp r8d, 46
+    jne 80f
+    add r15, 3
+    mov qword ptr [rbp + X22], 1
+    jmp 2b
+3:  inc r15
+    call Lx_name
+    test rdx, rdx
+    jz 80f
+    cmp rbx, CL_MAXP
+    jae 81f
+    imul r9, rbx, CLP_SIZE
+    add r9, r13
+    mov qword ptr [r9 + CLP_NAME], rax
+    mov qword ptr [r9 + CLP_NLEN], rdx
+    mov qword ptr [r9 + CLP_DEF], 0
+    mov qword ptr [r9 + CLP_DLEN], 0
+    cmp qword ptr [rbp + X22], 0
+    je 31f
+    mov qword ptr [r9 + CLP_DEF], -1
+    mov qword ptr [rbp + X22], 0
+31: inc rbx
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 61                     # = (a default)
+    jne 4f
+    PEEK r9d, 1
+    cmp r9d, 62
+    je 4f
+    inc r15
+    call Lx_ws
+    mov r12, r15
+    SKIP_ON
+    call Lx_or
+    mov rax, qword ptr [rbp + X26]
+    mov qword ptr fs:[T_expr_skip], rax
+    lea r9, [rbx - 1]
+    imul r9, r9, CLP_SIZE
+    add r9, r13
+    mov qword ptr [r9 + CLP_DEF], r12
+    mov rax, r15
+    sub rax, r12
+    mov qword ptr [r9 + CLP_DLEN], rax
+    call Lx_ws
+4:  PEEK r8d, 0
+    cmp r8d, 44                     # ,
+    jne 41f
+    inc r15
+    jmp 1b
+41: cmp r8d, 41
+    jne 80f
+5:  inc r15                         # )
+    mov rax, rbx
+    EPI
+81: ERR "too many parameters"
+80: mov rax, -1
+    EPI
+
+# (t,a,b) Lx_arrow() — `fn` was read, cursor at '(': an arrow function.
+# Parameters (Lx_params), then `=>` and the body, parsed with the skip flag
+# up and kept as source. The variables the body mentions ($name, also inside
+# strings) are captured by value now, as PHP does.
+#   rbx parameters, r12 body (later: a captured name),
+#   r13 body length (later: the name's length); X26 the caller's skip flag,
+#   X23 the closure, X24 scan cursor, X25 end, X22 scratch; params at [rsp]
+Lx_arrow:
+    PRO
+    sub rsp, CL_MAXP * CLP_SIZE
+    mov rax, qword ptr fs:[T_expr_skip]
+    mov qword ptr [rbp + X26], rax
+    mov rdi, rsp
+    call Lx_params
+    test rax, rax
+    js 80f
+    mov rbx, rax
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 58                     # : return type
+    jne 6f
+    inc r15
+51: call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 61                     # =>
+    je 6f
+    cmp r8d, 63
+    je 52f
+    cmp r8d, 124
+    je 52f
+    mov edi, r8d
+    call Lx_isid0
+    test rax, rax
+    jz 80f
+    call Lx_qname
+    jmp 51b
+52: inc r15
+    jmp 51b
+6:  LSTR rdi, "=>"
+    call Lx_at
+    test rax, rax
+    jz 80f
+    add r15, 2
+    call Lx_ws
+    mov r12, r15                    # the body
+    SKIP_ON
+    call Lx_or
+    mov rax, qword ptr [rbp + X26]
+    mov qword ptr fs:[T_expr_skip], rax
+    mov r13, r15
+    sub r13, r12
+    test rax, rax                   # skipped: nothing is made
+    jnz 90f
+    IF_ERR 90f
+    # --- the closure record ---
+    imul rdi, rbx, CLP_SIZE
+    add rdi, CL_SIZE
+    call _arena_alloc
+    test rax, rax
+    jz 82f
+    mov qword ptr [rbp + X23], rax
+    mov qword ptr [rax + CL_BODY], r12
+    mov qword ptr [rax + CL_BLEN], r13
+    mov qword ptr [rax + CL_NP], rbx
+    lea r9, [rax + CL_SIZE]
+    mov qword ptr [rax + CL_PARAMS], r9
+    mov qword ptr [rax + CL_CAPS], 0
+    mov qword ptr [rax + CL_KIND], CLK_ARROW
+    imul r10, rbx, CLP_SIZE         # copy the parameters
+    xor ecx, ecx
+7:  cmp rcx, r10
+    jae 71f
+    mov rdx, qword ptr [rsp + rcx]
+    mov qword ptr [r9 + rcx], rdx
+    add rcx, 8
+    jmp 7b
+71: # --- captures: every $name in the body that is bound now ---
+    mov qword ptr [rbp + X24], r12  # scan cursor
+    lea rax, [r12 + r13]
+    mov qword ptr [rbp + X25], rax  # end
+72: mov r8, qword ptr [rbp + X24]
+    cmp r8, qword ptr [rbp + X25]
+    jae 79f
+    movzx r9d, byte ptr [r8]
+    inc r8
+    mov qword ptr [rbp + X24], r8
+    cmp r9d, 36
+    jne 72b
+    cmp r8, qword ptr [rbp + X25]
+    jae 79f
+    movzx edi, byte ptr [r8]
+    call Lx_isid0
+    test rax, rax
+    jz 72b
+    mov r12, qword ptr [rbp + X24]  # the name: r12 .. r8
+    mov r8, r12
+73: inc r8
+    cmp r8, qword ptr [rbp + X25]
+    jae 74f
+    movzx r9d, byte ptr [r8]
+    mov r10d, r9d
+    or r10d, 0x20
+    sub r10d, 97
+    cmp r10d, 25
+    jbe 73b
+    lea r10d, [r9 - 48]
+    cmp r10d, 9
+    jbe 73b
+    cmp r9d, 95
+    je 73b
+    cmp r9d, 128
+    jae 73b
+74: mov qword ptr [rbp + X24], r8
+    mov r13, r8                     # length
+    sub r13, r12
+    mov rdi, r12                    # $this is never captured
+    mov rsi, r13
+    LSTR rdx, "this"
+    call Lx_ieq
+    test rax, rax
+    jnz 72b
+    mov qword ptr [rbp + X22], 0    # a parameter?
+75: mov rcx, qword ptr [rbp + X22]
+    cmp rcx, rbx
+    jae 76f
+    mov r10, qword ptr [rbp + X23]
+    mov r10, qword ptr [r10 + CL_PARAMS]
+    imul rcx, rcx, CLP_SIZE
+    add r10, rcx
+    cmp qword ptr [r10 + CLP_NLEN], r13
+    jne 751f
+    mov rdi, qword ptr [r10 + CLP_NAME]
+    mov rsi, r12
+    mov rdx, r13
+    call _mem_eq
+    test rax, rax
+    jnz 72b
+751: inc qword ptr [rbp + X22]
+    jmp 75b
+76: mov rdi, r12
+    mov rsi, r13
+    call _var_find
+    test rax, rax
+    jz 72b
+    cmp qword ptr [rax], V_UNDEF
+    je 72b
+    mov qword ptr [rbp + X22], rax  # the variable's slot
+    mov rax, qword ptr [rbp + X23]
+    mov rdi, qword ptr [rax + CL_CAPS]
+    test rdi, rdi
+    jnz 77f
+    mov edi, 4
+    call _arr_new
+    mov rcx, qword ptr [rbp + X23]
+    mov qword ptr [rcx + CL_CAPS], rax
+    mov rdi, rax
+77: mov esi, V_STR
+    mov rdx, r12
+    mov rcx, r13
+    call _arr_slot
+    mov rdi, rax
+    mov r9, qword ptr [rbp + X22]
+    mov rsi, qword ptr [r9]
+    mov rdx, qword ptr [r9 + 8]
+    mov rcx, qword ptr [r9 + 16]
+    call Lx_put
+    jmp 72b
+79: mov eax, V_OBJECT
+    mov edx, OBJ_CLOSURE
+    mov rcx, qword ptr [rbp + X23]
+    jmp 99f
+80: ERR "syntax error in arrow function"
+    jmp 90f
+81: ERR "too many parameters"
+    jmp 90f
+82: ERR "Out of memory"
+90: NULL3
+99: EPI
+
+# (t,a,b) _closure_call(CLOSURE*, argv, argc) — a frame that sees only the
+# captured variables and the parameters (plus View::share()d data), the
+# body evaluated in it
+#   rbx closure, r12 argv, r13 argc, r14/r15 loop state;
+#   locals: [rsp] / [rsp+8] the saved frame, [rsp+16..40] a value
+FN _closure_call
+    ENTER 48
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    cmp qword ptr [rbx + CL_KIND], CLK_NAMED    # D6: strlen(...) calls the function
+    jne 0f
+    mov rdi, qword ptr [rbx + CL_BODY]
+    mov rsi, qword ptr [rbx + CL_BLEN]
+    mov rdx, r12
+    mov rcx, r13
+    call _call_function
+    LEAVE
+0:  call _view_frame_push_isolated
+    mov qword ptr [rsp], rax
+    mov qword ptr [rsp + 8], rdx
+    mov r14, qword ptr [rbx + CL_CAPS]  # captured variables
+    test r14, r14
+    jz 3f
+    mov r15, qword ptr [r14 + ARR_COUNT]
+    mov r14, qword ptr [r14 + ARR_ENTRIES]
+1:  test r15, r15
+    jz 3f
+    cmp qword ptr [r14 + ENT_KEY], V_STR
+    jne 2f
+    cmp qword ptr [r14 + ENT_VAL], V_REF    # D6: use (&$x) — share the cell
+    jne 11f
+    mov rdi, qword ptr [r14 + ENT_KEY + 8]
+    mov rsi, qword ptr [r14 + ENT_KEY + 16]
+    mov rdx, qword ptr [r14 + ENT_VAL + 8]
+    call _var_bind_ref
+    jmp 2f
+11: mov rdi, qword ptr [r14 + ENT_KEY + 8]
+    mov rsi, qword ptr [r14 + ENT_KEY + 16]
+    call _var_slot
+    mov rdi, rax
+    mov rsi, qword ptr [r14 + ENT_VAL]
+    mov rdx, qword ptr [r14 + ENT_VAL + 8]
+    mov rcx, qword ptr [r14 + ENT_VAL + 16]
+    call Lx_put
+2:  add r14, ENT_SIZE
+    dec r15
+    jmp 1b
+3:  xor r14d, r14d                  # parameters
+4:  cmp r14, qword ptr [rbx + CL_NP]
+    jae 7f
+    imul r15, r14, CLP_SIZE
+    add r15, qword ptr [rbx + CL_PARAMS]
+    cmp qword ptr [r15 + CLP_DEF], -1   # D6: ...$rest: the other arguments
+    je 60f
+    cmp r14, r13
+    jae 5f
+    mov rdi, qword ptr [r15 + CLP_NAME] # the argument
+    mov rsi, qword ptr [r15 + CLP_NLEN]
+    call _var_slot
+    mov rdi, rax
+    imul r8, r14, SLOT_SIZE
+    add r8, r12
+    mov rsi, qword ptr [r8]
+    mov rdx, qword ptr [r8 + 8]
+    mov rcx, qword ptr [r8 + 16]
+    call Lx_put
+    jmp 6f
+5:  mov rdi, qword ptr [r15 + CLP_DEF]  # its default
+    test rdi, rdi
+    jz 8f
+    mov rsi, qword ptr [r15 + CLP_DLEN]
+    call _expr_eval
+    mov qword ptr [rsp + 16], rax
+    mov qword ptr [rsp + 24], rdx
+    mov qword ptr [rsp + 32], rcx
+    mov rdi, qword ptr [r15 + CLP_NAME]
+    mov rsi, qword ptr [r15 + CLP_NLEN]
+    call _var_slot
+    mov rdi, rax
+    mov rsi, qword ptr [rsp + 16]
+    mov rdx, qword ptr [rsp + 24]
+    mov rcx, qword ptr [rsp + 32]
+    call Lx_put
+6:  inc r14
+    jmp 4b
+60: xor edi, edi
+    call _arr_new
+    mov qword ptr [rsp + 16], rax
+61: cmp r14, r13
+    jae 62f
+    mov rdi, qword ptr [rsp + 16]
+    call _arr_push
+    mov rdi, rax
+    imul r8, r14, SLOT_SIZE
+    add r8, r12
+    mov rsi, qword ptr [r8]
+    mov rdx, qword ptr [r8 + 8]
+    mov rcx, qword ptr [r8 + 16]
+    call Lx_put
+    inc r14
+    jmp 61b
+62: mov rdi, qword ptr [r15 + CLP_NAME]
+    mov rsi, qword ptr [r15 + CLP_NLEN]
+    call _var_slot
+    mov rdi, rax
+    mov esi, V_ARRAY
+    mov rdx, qword ptr [rsp + 16]
+    xor ecx, ecx
+    call Lx_put
+7:  mov rdi, qword ptr [rbx + CL_BODY]
+    mov rsi, qword ptr [rbx + CL_BLEN]
+    cmp qword ptr [rbx + CL_KIND], 0    # D6: a { body } runs as statements
+    jne 71f
+    call _expr_eval
+    jmp 72f
+71: call Ls_run_body
+72: mov qword ptr [rsp + 16], rax
+    mov qword ptr [rsp + 24], rdx
+    mov qword ptr [rsp + 32], rcx
+    jmp 9f
+8:  LSTR rdi, "ArgumentCountError"  # PHP adds "passed in <file> on line <n>"
+    LSTR rsi, "Too few arguments to function {closure}()"
+    call _val_throw
+    mov qword ptr [rsp + 16], V_NULL
+    mov qword ptr [rsp + 24], 0
+    mov qword ptr [rsp + 32], 0
+9:  mov rdi, qword ptr [rsp]
+    mov rsi, qword ptr [rsp + 8]
+    call _view_frame_pop_isolated
+    mov rax, qword ptr [rsp + 16]
+    mov rdx, qword ptr [rsp + 24]
+    mov rcx, qword ptr [rsp + 32]
+    LEAVE
 
 # (array) cast
 Lx_to_array:
@@ -2939,3 +3549,1417 @@ Lo_bool:
     xor ecx, ecx
     pop rbp
     ret
+
+# ===========================================================================
+#  D6: closures with a body, new, throw, exceptions
+# ===========================================================================
+
+.equ CL_PBUF, (CL_MAXP * CLP_SIZE)  /* staged parameters */
+.equ CL_UBUF, (CL_MAXP * 24)        /* staged use (...) entries: name, len, by-ref */
+
+# (t,a,b) Lx_closure() — `function` was read, cursor at '(': a closure with
+# a { body }. Parameters as Lx_params, then `use ($a, &$b)`, an optional
+# return type, and the body (kept as source; its end found lexically).
+# use ($a) copies the value now (as PHP); use (&$b) turns the binding into
+# a reference whose cell the closure shares (_var_make_ref).
+#   rbx parameters  r12 body start  r13 body length (later: a CL_CAPS slot)
+#   X22 use count  X23 by-ref flag, then the record  X24 use index
+#   X25 staged use entry  X26 the caller's skip flag
+#   [rsp] parameters (CL_PBUF), [rsp + CL_PBUF] use entries
+Lx_closure:
+    PRO
+    sub rsp, (CL_PBUF + CL_UBUF)
+    mov rax, qword ptr fs:[T_expr_skip]
+    mov qword ptr [rbp + X26], rax
+    mov rdi, rsp
+    call Lx_params
+    test rax, rax
+    js 80f
+    mov rbx, rax
+    mov qword ptr [rbp + X22], 0
+    LSTR rdi, "use"
+    call Lx_kw
+    test rax, rax
+    jz 3f
+    mov edi, 40
+    call Lx_expect
+    test rax, rax
+    jz 90f
+1:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 41                     # )
+    je 2f
+    mov qword ptr [rbp + X23], 0
+    cmp r8d, 38                     # &
+    jne 11f
+    mov qword ptr [rbp + X23], 1
+    inc r15
+    call Lx_ws
+    PEEK r8d, 0
+11: cmp r8d, 36                     # $
+    jne 80f
+    inc r15
+    call Lx_name
+    test rdx, rdx
+    jz 80f
+    mov r9, qword ptr [rbp + X22]
+    cmp r9, CL_MAXP
+    jae 81f
+    imul r9, r9, 24
+    lea r9, [rsp + r9 + CL_PBUF]
+    mov qword ptr [r9], rax
+    mov qword ptr [r9 + 8], rdx
+    mov r10, qword ptr [rbp + X23]
+    mov qword ptr [r9 + 16], r10
+    inc qword ptr [rbp + X22]
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 44                     # ,
+    jne 12f
+    inc r15
+    jmp 1b
+12: cmp r8d, 41
+    jne 80f
+2:  inc r15                         # )
+3:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 58                     # : return type
+    jne 5f
+    inc r15
+4:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 123                    # {
+    je 5f
+    cmp r8d, 63
+    je 41f
+    cmp r8d, 124
+    je 41f
+    mov edi, r8d
+    call Lx_isid0
+    test rax, rax
+    jz 80f
+    call Lx_qname
+    jmp 4b
+41: inc r15
+    jmp 4b
+5:  PEEK r8d, 0
+    cmp r8d, 123
+    jne 80f
+    mov r12, r15                    # the body, braces included
+    call Ls_match
+    mov r13, r15
+    sub r13, r12
+    cmp qword ptr [rbp + X26], 0    # skipped: nothing is made
+    jne 90f
+    IF_ERR 90f
+    imul rdi, rbx, CLP_SIZE         # --- the closure record ---
+    add rdi, CL_SIZE
+    call _arena_alloc
+    test rax, rax
+    jz 82f
+    mov qword ptr [rbp + X23], rax
+    mov qword ptr [rax + CL_BODY], r12
+    mov qword ptr [rax + CL_BLEN], r13
+    mov qword ptr [rax + CL_NP], rbx
+    lea r9, [rax + CL_SIZE]
+    mov qword ptr [rax + CL_PARAMS], r9
+    mov qword ptr [rax + CL_CAPS], 0
+    mov qword ptr [rax + CL_KIND], CLK_BODY
+    imul r10, rbx, CLP_SIZE         # copy the parameters
+    xor ecx, ecx
+6:  cmp rcx, r10
+    jae 7f
+    mov rdx, qword ptr [rsp + rcx]
+    mov qword ptr [r9 + rcx], rdx
+    add rcx, 8
+    jmp 6b
+7:  mov qword ptr [rbp + X24], 0    # --- the use (...) list ---
+71: mov rax, qword ptr [rbp + X24]
+    cmp rax, qword ptr [rbp + X22]
+    jae 79f
+    imul rax, rax, 24
+    lea rax, [rsp + rax + CL_PBUF]
+    mov qword ptr [rbp + X25], rax
+    mov rax, qword ptr [rbp + X23]
+    mov rdi, qword ptr [rax + CL_CAPS]
+    test rdi, rdi
+    jnz 72f
+    mov edi, 4
+    call _arr_new
+    mov rcx, qword ptr [rbp + X23]
+    mov qword ptr [rcx + CL_CAPS], rax
+    mov rdi, rax
+72: mov r9, qword ptr [rbp + X25]
+    mov esi, V_STR
+    mov rdx, qword ptr [r9]
+    mov rcx, qword ptr [r9 + 8]
+    call _arr_slot
+    mov r13, rax                    # its slot in CL_CAPS
+    mov r9, qword ptr [rbp + X25]
+    cmp qword ptr [r9 + 16], 0
+    je 73f
+    mov rdi, qword ptr [r9]         # by reference
+    mov rsi, qword ptr [r9 + 8]
+    call _var_make_ref
+    mov qword ptr [r13], V_REF
+    mov qword ptr [r13 + 8], rax
+    mov qword ptr [r13 + 16], 0
+    jmp 74f
+73: mov rdi, qword ptr [r9]         # by value (undefined -> null)
+    mov rsi, qword ptr [r9 + 8]
+    call Lx_readvar
+    mov rdi, r13
+    mov rsi, rax
+    call Lx_put
+74: inc qword ptr [rbp + X24]
+    jmp 71b
+79: mov eax, V_OBJECT
+    mov edx, OBJ_CLOSURE
+    mov rcx, qword ptr [rbp + X23]
+    jmp 99f
+80: ERR "syntax error in closure"
+    jmp 90f
+81: ERR "too many parameters"
+    jmp 90f
+82: ERR "Out of memory"
+90: NULL3
+99: EPI
+
+# (t,a,b) Lx_named_closure(name_ptr, name_len) — `strlen(...)`: a Closure
+# that calls the named function
+Lx_named_closure:
+    PRO
+    mov rbx, rdi
+    mov r12, rsi
+    mov edi, CL_SIZE
+    call _arena_alloc
+    test rax, rax
+    jz 9f
+    mov qword ptr [rax + CL_BODY], rbx
+    mov qword ptr [rax + CL_BLEN], r12
+    mov qword ptr [rax + CL_NP], 0
+    mov qword ptr [rax + CL_PARAMS], 0
+    mov qword ptr [rax + CL_CAPS], 0
+    mov qword ptr [rax + CL_KIND], CLK_NAMED
+    mov rcx, rax
+    mov eax, V_OBJECT
+    mov edx, OBJ_CLOSURE
+    EPI
+9:  ERR "Out of memory"
+    NULL3
+    EPI
+
+# (t,a,b) Lx_static() — `static` was read: static function () ... / static fn
+Lx_static:
+    PRO
+    call Lx_ws
+    call Lx_name
+    mov rbx, rax
+    mov r12, rdx
+    test rdx, rdx
+    jz 8f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 40
+    jne 8f
+    IEQ_RBX "function"
+    test rax, rax
+    jz 1f
+    call Lx_closure
+    EPI
+1:  IEQ_RBX "fn"
+    test rax, rax
+    jz 8f
+    call Lx_arrow
+    EPI
+8:  ERR "syntax error, unexpected token"
+    NULL3
+    EPI
+
+# (t,a,b) Lx_throw() — `throw` was read: throw <expr> (an expression in PHP
+# 8; its operand extends as far as possible). The value must be an
+# exception object; it becomes the pending error (T_val_exc_obj keeps the
+# object for a later catch).
+Lx_throw:
+    PRO
+    call Lx_or
+    IF_SKIP 9f
+    IF_ERR 9f
+    cmp rax, V_OBJECT
+    jne 8f
+    cmp rdx, OBJ_EXCEPTION
+    jne 8f
+    mov rbx, rcx
+    mov rdi, qword ptr [rbx + EX_CLASS]
+    mov rsi, qword ptr [rbx + EX_MSG]
+    call _val_throw
+    TSTG rbx, T_val_exc_obj
+    jmp 9f
+8:  LA rdi, l_x_error
+    LSTR rsi, "Can only throw objects"
+    call _val_throw
+9:  NULL3
+    EPI
+
+# (t,a,b) Lx_new() — `new` was read: new Class[(args)]. The exception
+# classes of View/exceptions.s ($message, $code, $previous), stdClass and
+# Illuminate\Support\Collection; other names throw Error 'Class "X" not
+# found' (names are resolved as written, against the global namespace).
+#   rbx name  r12 its length  r13 argc  args at [rsp]  X22 the message
+Lx_new:
+    PRO
+    sub rsp, MAX_ARGS * SLOT_SIZE
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 92                     # \Fully\Qualified
+    jne 1f
+    inc r15
+1:  call Lx_qname
+    test rdx, rdx
+    jz 80f
+    mov rbx, rax
+    mov r12, rdx
+    xor r13d, r13d
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 40
+    jne 2f
+    mov rdi, rsp
+    call Lx_args
+    mov r13, rax
+2:  IF_SKIP 90f
+    IF_ERR 90f
+    mov rdi, rbx
+    mov rsi, r12
+    call _exc_find
+    test rax, rax
+    jz 3f
+    mov rdi, qword ptr [rax + EXT_NAME]
+    mov rsi, rsp
+    mov rdx, r13
+    call _exc_new
+    jmp 99f
+3:  IEQ_RBX "stdclass"
+    test rax, rax
+    jz 4f
+    xor edi, edi
+    call _arr_new
+    or qword ptr [rax + ARR_FLAGS], ARRF_OBJECT
+    mov rdx, rax
+    mov eax, V_ARRAY
+    xor ecx, ecx
+    jmp 99f
+4:  mov rdi, rbx
+    mov rsi, r12
+    LA rdx, l_x_coll_lc
+    call Lx_ieq
+    test rax, rax
+    jz 5f
+    mov rdi, rsp
+    mov rsi, r13
+    call _coll_construct
+    jmp 99f
+5:  lea rdi, [r12 + 20]             # Error: Class "X" not found
+    call _arena_alloc
+    test rax, rax
+    jz 90f
+    mov qword ptr [rbp + X22], rax
+    mov rdi, rax
+    LA rsi, l_x_cnf1
+    call _buf_cstr
+    mov rdi, rax
+    mov rsi, rbx
+    mov rdx, r12
+    call _mem_copy
+    mov rdi, rax
+    LA rsi, l_x_cnf2
+    call _buf_cstr
+    mov byte ptr [rax], 0
+    LA rdi, l_x_error
+    mov rsi, qword ptr [rbp + X22]
+    call _val_throw
+    jmp 90f
+80: ERR "syntax error, expected a class name"
+90: NULL3
+99: EPI
+
+# bool Lx_ieqc(ptr, len, cstr) — leaf; ASCII case-insensitive equality,
+# both sides folded
+Lx_ieqc:
+1:  movzx r8d, byte ptr [rdx]
+    inc rdx
+    test r8d, r8d
+    jz 3f
+    test rsi, rsi
+    jz 4f
+    movzx r9d, byte ptr [rdi]
+    inc rdi
+    lea r10d, [r9 - 65]
+    cmp r10d, 25
+    ja 2f
+    add r9d, 32
+2:  lea r10d, [r8 - 65]
+    cmp r10d, 25
+    ja 21f
+    add r8d, 32
+21: cmp r9d, r8d
+    jne 4f
+    dec rsi
+    jmp 1b
+3:  xor eax, eax
+    test rsi, rsi
+    sete al
+    ret
+4:  xor eax, eax
+    ret
+
+# entry _exc_find(name_ptr, name_len) — the class's row in _exc_classes
+# (View/exceptions.s), or 0
+FN _exc_find
+    PRO
+    mov rbx, rdi
+    mov r12, rsi
+    LA r13, _exc_classes
+1:  mov rdx, qword ptr [r13 + EXT_NAME]
+    test rdx, rdx
+    jz 8f
+    mov rdi, rbx
+    mov rsi, r12
+    call Lx_ieqc
+    test rax, rax
+    jnz 9f
+    add r13, EXT_SIZE
+    jmp 1b
+8:  xor eax, eax
+    EPI
+9:  mov rax, r13
+    EPI
+
+# bool _exc_is_a(class_cstr, name_ptr, name_len) — is the class (0 = an
+# engine error, taken as Error) the named class or one of its descendants?
+FN _exc_is_a
+    PRO
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    test rbx, rbx
+    jnz 1f
+    LA rbx, l_x_error
+1:  mov rdi, r12
+    mov rsi, r13
+    mov rdx, rbx
+    call Lx_ieqc
+    test rax, rax
+    jnz 9f
+    mov rdi, rbx
+    call _str_len
+    mov rsi, rax
+    mov rdi, rbx
+    call _exc_find
+    test rax, rax
+    jz 9f
+    mov rbx, qword ptr [rax + EXT_PARENT]
+    test rbx, rbx
+    jnz 1b
+    xor eax, eax
+9:  EPI
+
+# EXC* _exc_current() — the pending error as an exception object: the
+# thrown object itself when there is one, else a new one (class Error for
+# an engine error)
+FN _exc_current
+    PRO
+    TLDG rbx, T_val_exc
+    TLDG r12, T_val_error
+    TLDG r13, T_val_exc_obj
+    test r13, r13
+    jz 1f
+    cmp qword ptr [r13 + EX_CLASS], rbx
+    jne 1f
+    cmp qword ptr [r13 + EX_MSG], r12
+    jne 1f
+    mov rax, r13
+    EPI
+1:  test rbx, rbx
+    jnz 2f
+    LA rbx, l_x_error
+2:  test r12, r12
+    jnz 3f
+    LA r12, l_x_empty
+3:  mov edi, EX_SIZE
+    call _arena_alloc
+    test rax, rax
+    jz 9f
+    mov r13, rax
+    mov qword ptr [r13 + EX_CLASS], rbx
+    mov qword ptr [r13 + EX_MSG], r12
+    mov rdi, r12
+    call _str_len
+    mov qword ptr [r13 + EX_MLEN], rax
+    mov qword ptr [r13 + EX_CODE], V_INT
+    mov qword ptr [r13 + EX_CODE + 8], 0
+    mov qword ptr [r13 + EX_CODE + 16], 0
+    mov qword ptr [r13 + EX_PREV], 0
+    mov qword ptr [r13 + EX_PREV + 8], 0
+    mov qword ptr [r13 + EX_PREV + 16], 0
+    mov rax, r13
+9:  EPI
+
+# (t,a,b) _exc_new(class_cstr, argv, argc) — new <Exception>($message = "",
+# $code = 0, $previous = null)
+FN _exc_new
+    PRO
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov edi, EX_SIZE
+    call _arena_alloc
+    test rax, rax
+    jz 9f
+    mov qword ptr [rbp + X22], rax
+    mov qword ptr [rax + EX_CLASS], rbx
+    LA rax, l_x_empty
+    xor edx, edx
+    test r13, r13
+    jz 1f
+    mov rdi, qword ptr [r12]
+    mov rsi, qword ptr [r12 + 8]
+    mov rdx, qword ptr [r12 + 16]
+    call _val_to_str
+    mov rdi, rax
+    mov rsi, rdx
+    call _arena_dup
+    test rax, rax
+    jnz 1f
+    LA rax, l_x_empty
+    xor edx, edx
+1:  mov r9, qword ptr [rbp + X22]
+    mov qword ptr [r9 + EX_MSG], rax
+    mov qword ptr [r9 + EX_MLEN], rdx
+    mov qword ptr [r9 + EX_CODE], V_INT
+    mov qword ptr [r9 + EX_CODE + 8], 0
+    mov qword ptr [r9 + EX_CODE + 16], 0
+    cmp r13, 2
+    jb 2f
+    mov rax, qword ptr [r12 + SLOT_SIZE]
+    mov rcx, qword ptr [r12 + SLOT_SIZE + 8]
+    mov rdx, qword ptr [r12 + SLOT_SIZE + 16]
+    mov qword ptr [r9 + EX_CODE], rax
+    mov qword ptr [r9 + EX_CODE + 8], rcx
+    mov qword ptr [r9 + EX_CODE + 16], rdx
+2:  mov qword ptr [r9 + EX_PREV], 0
+    mov qword ptr [r9 + EX_PREV + 8], 0
+    mov qword ptr [r9 + EX_PREV + 16], 0
+    cmp r13, 3
+    jb 3f
+    mov rax, qword ptr [r12 + (2 * SLOT_SIZE)]
+    mov rcx, qword ptr [r12 + (2 * SLOT_SIZE + 8)]
+    mov rdx, qword ptr [r12 + (2 * SLOT_SIZE + 16)]
+    mov qword ptr [r9 + EX_PREV], rax
+    mov qword ptr [r9 + EX_PREV + 8], rcx
+    mov qword ptr [r9 + EX_PREV + 16], rdx
+3:  mov eax, V_OBJECT
+    mov edx, OBJ_EXCEPTION
+    mov rcx, r9
+    EPI
+9:  ERR "Out of memory"
+    NULL3
+    EPI
+
+# ===========================================================================
+#  D6: statements — closure bodies and @php blocks
+#
+#  Statements run straight from the source like expressions. Ls_stmt runs
+#  one and returns a completion code; constructs that may have to resume
+#  after an inner statement (blocks, loops, if/else chains, try) find the
+#  extent of their parts lexically first (Ls_match / Ls_scan_to /
+#  Ls_skip_stmt: brackets, strings and comments), so a statement that
+#  stops early (break, continue, return, an exception) never leaves the
+#  cursor stranded.
+# ===========================================================================
+
+.equ SC_NORMAL, 0                   /* cursor after the statement */
+.equ SC_BREAK,  1                   /* T_stmt_lvl = levels still to leave */
+.equ SC_CONT,   2
+.equ SC_RET,    3                   /* T_stmt_ret = the value */
+.equ SC_ERR,    4                   /* an error / exception is pending */
+
+# jump to \target when the identifier at (r12, r13) is \word
+.macro IFKW word, target
+    mov rdi, r12
+    mov rsi, r13
+    LSTR rdx, "\word"
+    call Lx_ieq
+    test rax, rax
+    jnz \target
+.endm
+
+# void Ls_str() — leaf; at a quote: past the closing one (\ escapes)
+Ls_str:
+    movzx r10d, byte ptr [r15]
+    inc r15
+1:  cmp r15, r14
+    jae 9f
+    movzx r9d, byte ptr [r15]
+    inc r15
+    cmp r9d, 92
+    jne 2f
+    cmp r15, r14
+    jae 9f
+    inc r15
+    jmp 1b
+2:  cmp r9d, r10d
+    jne 1b
+9:  ret
+
+# void Ls_match() — at an opening bracket ( [ {: past its matching closer
+Ls_match:
+    PRO
+    xor ebx, ebx                    # depth
+1:  cmp r15, r14
+    jae 9f
+    movzx r8d, byte ptr [r15]
+    cmp r8d, 39
+    je 3f
+    cmp r8d, 34
+    je 3f
+    cmp r8d, 47
+    je 4f
+    cmp r8d, 35
+    je 4f
+    cmp r8d, 40
+    je 5f
+    cmp r8d, 91
+    je 5f
+    cmp r8d, 123
+    je 5f
+    cmp r8d, 41
+    je 6f
+    cmp r8d, 93
+    je 6f
+    cmp r8d, 125
+    je 6f
+2:  inc r15
+    jmp 1b
+3:  call Ls_str
+    jmp 1b
+4:  mov r12, r15                    # a comment?
+    call Lx_ws
+    cmp r15, r12
+    je 2b
+    jmp 1b
+5:  inc rbx
+    jmp 2b
+6:  inc r15
+    dec rbx
+    jg 1b
+9:  EPI
+
+# void Ls_scan_to(ch) — to the first ch outside brackets, strings and
+# comments (not consumed), or to an unmatched closing bracket / the end
+Ls_scan_to:
+    PRO
+    mov r12d, edi
+    xor ebx, ebx
+1:  cmp r15, r14
+    jae 9f
+    movzx r8d, byte ptr [r15]
+    test rbx, rbx
+    jnz 11f
+    cmp r8d, r12d
+    je 9f
+11: cmp r8d, 39
+    je 3f
+    cmp r8d, 34
+    je 3f
+    cmp r8d, 47
+    je 4f
+    cmp r8d, 35
+    je 4f
+    cmp r8d, 40
+    je 5f
+    cmp r8d, 91
+    je 5f
+    cmp r8d, 123
+    je 5f
+    cmp r8d, 41
+    je 6f
+    cmp r8d, 93
+    je 6f
+    cmp r8d, 125
+    je 6f
+2:  inc r15
+    jmp 1b
+3:  call Ls_str
+    jmp 1b
+4:  mov r13, r15
+    call Lx_ws
+    cmp r15, r13
+    je 2b
+    jmp 1b
+5:  inc rbx
+    jmp 2b
+6:  test rbx, rbx
+    jz 9f
+    dec rbx
+    jmp 2b
+9:  EPI
+
+# void Ls_skip_stmt() — past one statement, without running it
+Ls_skip_stmt:
+    PRO
+    call Lx_ws
+    cmp r15, r14
+    jae 99f
+    PEEK r8d, 0
+    cmp r8d, 123
+    jne 1f
+    call Ls_match
+    jmp 99f
+1:  cmp r8d, 59
+    jne 2f
+    inc r15
+    jmp 99f
+2:  mov rbx, r15
+    call Lx_name
+    test rdx, rdx
+    jz 80f
+    mov r12, rax
+    mov r13, rdx
+    IFKW "if", 10f
+    IFKW "while", 20f
+    IFKW "for", 20f
+    IFKW "foreach", 20f
+    IFKW "switch", 20f
+    IFKW "do", 30f
+    IFKW "try", 40f
+    jmp 80f
+10: call Ls_skip_paren_stmt
+11: LSTR rdi, "elseif"
+    call Lx_kw
+    test rax, rax
+    jz 12f
+    call Ls_skip_paren_stmt
+    jmp 11b
+12: LSTR rdi, "else"
+    call Lx_kw
+    test rax, rax
+    jz 99f
+    call Ls_skip_stmt
+    jmp 99f
+20: call Ls_skip_paren_stmt
+    jmp 99f
+30: call Ls_skip_stmt
+    LSTR rdi, "while"
+    call Lx_kw
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 40
+    jne 31f
+    call Ls_match
+31: call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 99f
+    inc r15
+    jmp 99f
+40: call Ls_skip_brace
+41: LSTR rdi, "catch"
+    call Lx_kw
+    test rax, rax
+    jz 42f
+    call Ls_skip_paren
+    call Ls_skip_brace
+    jmp 41b
+42: LSTR rdi, "finally"
+    call Lx_kw
+    test rax, rax
+    jz 99f
+    call Ls_skip_brace
+    jmp 99f
+80: mov r15, rbx                    # an expression statement
+    mov edi, 59
+    call Ls_scan_to
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 99f
+    inc r15
+99: EPI
+
+# void Ls_skip_paren() / Ls_skip_brace() — past a ( ... ) / { ... } if one is next
+Ls_skip_paren:
+    mov edi, 40
+    jmp 1f
+Ls_skip_brace:
+    mov edi, 123
+1:  PRO
+    mov ebx, edi
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, ebx
+    jne 9f
+    call Ls_match
+9:  EPI
+
+# void Ls_skip_paren_stmt() — past "( ... ) statement"
+Ls_skip_paren_stmt:
+    PRO
+    call Ls_skip_paren
+    call Ls_skip_stmt
+    EPI
+
+# code Ls_block() — cursor at '{': run the block's statements; the cursor
+# ends after its '}' whatever the outcome
+#   rbx after the '}'  r12 the '{'  X22 the saved end of input
+Ls_block:
+    PRO
+    mov qword ptr [rbp + X22], r14
+    mov r12, r15
+    call Ls_match
+    mov rbx, r15                    # after the '}'
+    movzx r8d, byte ptr [r15 - 1]
+    cmp r8d, 125
+    jne 7f
+    cmp rbx, r12
+    jbe 7f
+    lea r15, [r12 + 1]
+    lea r14, [rbx - 1]              # statements end at the '}'
+1:  call Lx_ws
+    cmp r15, r14
+    jae 8f
+    call Ls_stmt
+    test rax, rax
+    jnz 9f
+    IF_ERR 2f
+    jmp 1b
+2:  mov eax, SC_ERR
+    jmp 9f
+7:  ERR "syntax error, unexpected end of file"
+    mov eax, SC_ERR
+    jmp 9f
+8:  xor eax, eax
+9:  mov r15, rbx
+    mov r14, qword ptr [rbp + X22]
+    EPI
+
+# (t,a,b) Ls_run_body(ptr, len) — a closure's { body }: the value of its
+# `return`, or null
+Ls_run_body:
+    FULL
+    mov r15, rdi
+    lea r14, [rdi + rsi]
+    TLDG rbx, T_expr_skip
+    SKIP_OFF
+    call Ls_block
+    TSTG rbx, T_expr_skip
+    cmp rax, SC_RET
+    jne 1f
+    TLA r9, T_stmt_ret
+    mov rax, qword ptr [r9]
+    mov rdx, qword ptr [r9 + 8]
+    mov rcx, qword ptr [r9 + 16]
+    FULLEPI
+1:  test rax, rax
+    jz 2f
+    cmp rax, SC_CONT
+    ja 2f
+    ERR "'break' not in the 'loop' or 'switch' context"
+2:  NULL3
+    FULLEPI
+
+# code Ls_stmt() — run one statement (see above for the codes)
+Ls_stmt:
+    PRO
+    call Lx_ws
+    cmp r15, r14
+    jae 90f
+    PEEK r8d, 0
+    cmp r8d, 59                     # ;
+    jne 1f
+    inc r15
+    jmp 90f
+1:  cmp r8d, 123                    # { block }
+    jne 2f
+    call Ls_block
+    EPI
+2:  mov rbx, r15
+    call Lx_name
+    test rdx, rdx
+    jz 50f
+    mov r12, rax
+    mov r13, rdx
+    IFKW "if", 10f
+    IFKW "foreach", 11f
+    IFKW "while", 12f
+    IFKW "for", 13f
+    IFKW "do", 14f
+    IFKW "return", 15f
+    IFKW "break", 16f
+    IFKW "continue", 17f
+    IFKW "try", 18f
+    jmp 50f
+10: call Ls_if
+    EPI
+11: call Ls_foreach
+    EPI
+12: call Ls_while
+    EPI
+13: call Ls_for
+    EPI
+14: call Ls_do
+    EPI
+15: call Ls_return
+    EPI
+16: mov edi, SC_BREAK
+    call Ls_brkc
+    EPI
+17: mov edi, SC_CONT
+    call Ls_brkc
+    EPI
+18: call Ls_try
+    EPI
+50: mov r15, rbx                    # an expression statement
+    call Lx_or
+    IF_ERR 94f
+    call Lx_ws
+    cmp r15, r14
+    jae 90f
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 51f
+    inc r15
+    jmp 90f
+51: ERR "syntax error, expected ';'"
+94: mov eax, SC_ERR
+    EPI
+90: xor eax, eax
+    EPI
+
+# truth Ls_cond() — "( expr )": 1/0, or -1 when an error is pending
+Ls_cond:
+    PRO
+    mov edi, 40
+    call Lx_expect
+    test rax, rax
+    jz 9f
+    call Lx_or
+    SAVE3
+    mov edi, 41
+    call Lx_expect
+    IF_ERR 9f
+    ARG3
+    call _val_truthy
+    test rax, rax
+    setne al
+    movzx eax, al
+    EPI
+9:  mov rax, -1
+    EPI
+
+# action Ls_loopctl(code) — leaf; after a loop body: -1 next iteration,
+# 0 leave the loop normally, else the code to propagate
+Ls_loopctl:
+    mov rax, rdi
+    test rax, rax
+    jz 8f
+    cmp rax, SC_CONT
+    ja 9f
+    TLDG r9, T_stmt_lvl
+    cmp r9, 1
+    jle 1f
+    dec r9                          # break 2 / continue 2: an outer loop's
+    TSTG r9, T_stmt_lvl
+    ret
+1:  cmp rax, SC_BREAK
+    jne 8f
+    xor eax, eax
+    ret
+8:  mov rax, -1
+9:  ret
+
+# if (c) s [elseif (c) s]* [else s]
+Ls_if:
+    PRO
+1:  call Ls_cond
+    test rax, rax
+    js 94f
+    jz 5f
+    call Ls_stmt
+    test rax, rax
+    jnz 99f
+2:  LSTR rdi, "elseif"              # skip the rest of the chain
+    call Lx_kw
+    test rax, rax
+    jz 3f
+    call Ls_skip_paren_stmt
+    jmp 2b
+3:  LSTR rdi, "else"
+    call Lx_kw
+    test rax, rax
+    jz 90f
+    call Ls_skip_stmt
+    jmp 90f
+5:  call Ls_skip_stmt
+    LSTR rdi, "elseif"
+    call Lx_kw
+    test rax, rax
+    jnz 1b
+    LSTR rdi, "else"
+    call Lx_kw
+    test rax, rax
+    jz 90f
+    call Ls_stmt                    # (else if ... is an if statement)
+    jmp 99f
+90: xor eax, eax
+    jmp 99f
+94: mov eax, SC_ERR
+99: EPI
+
+# while (c) s
+#   rbx '('  r12 body  r13 after the body
+Ls_while:
+    PRO
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 40
+    jne 93f
+    mov rbx, r15
+    call Ls_match
+    mov r12, r15
+    call Ls_skip_stmt
+    mov r13, r15
+1:  mov r15, rbx
+    call Ls_cond
+    test rax, rax
+    js 94f
+    jz 90f
+    mov r15, r12
+    call Ls_stmt
+    mov rdi, rax
+    call Ls_loopctl
+    test rax, rax
+    js 1b
+    jnz 99f
+90: mov r15, r13
+    xor eax, eax
+    jmp 99f
+93: ERR "syntax error, unexpected token"
+94: mov eax, SC_ERR
+99: EPI
+
+# do s while (c);
+#   rbx '('  r12 body  r13 after the statement
+Ls_do:
+    PRO
+    call Lx_ws
+    mov r12, r15
+    call Ls_skip_stmt
+    LSTR rdi, "while"
+    call Lx_kw
+    test rax, rax
+    jz 93f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 40
+    jne 93f
+    mov rbx, r15
+    call Ls_match
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 93f
+    inc r15
+    mov r13, r15
+1:  mov r15, r12
+    call Ls_stmt
+    mov rdi, rax
+    call Ls_loopctl
+    test rax, rax
+    js 2f
+    jnz 99f
+    jmp 90f
+2:  mov r15, rbx
+    call Ls_cond
+    test rax, rax
+    js 94f
+    jnz 1b
+90: mov r15, r13
+    xor eax, eax
+    jmp 99f
+93: ERR "syntax error, unexpected token"
+94: mov eax, SC_ERR
+99: EPI
+
+# (t,a,b, any) Ls_exprs(term) — "e1, e2, ... term": the last value in
+# rax/rdx/rcx, r8 (any) = 0 when the list is empty; the terminator is consumed
+#   X22 the terminator  X23 any
+Ls_exprs:
+    PRO
+    mov qword ptr [rbp + X22], rdi
+    mov qword ptr [rbp + X23], 0
+    CLR3
+1:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8, qword ptr [rbp + X22]
+    je 8f
+    call Lx_or
+    SAVE3
+    mov qword ptr [rbp + X23], 1
+    IF_ERR 9f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 44
+    jne 2f
+    inc r15
+    jmp 1b
+2:  cmp r8, qword ptr [rbp + X22]
+    je 8f
+    ERR "syntax error, unexpected token"
+    jmp 9f
+8:  inc r15
+9:  LOAD3
+    mov r8, qword ptr [rbp + X23]
+    EPI
+
+# for (init; cond; step) s
+#   rbx cond  X22 step  r12 body  r13 after the body  X23 any condition
+Ls_for:
+    PRO
+    mov edi, 40
+    call Lx_expect
+    test rax, rax
+    jz 94f
+    mov edi, 59
+    call Ls_exprs
+    IF_ERR 94f
+    mov rbx, r15
+    mov edi, 59
+    call Ls_scan_to
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 93f
+    inc r15
+    mov qword ptr [rbp + X22], r15
+    mov edi, 41
+    call Ls_scan_to
+    PEEK r8d, 0
+    cmp r8d, 41
+    jne 93f
+    inc r15
+    mov r12, r15
+    call Ls_skip_stmt
+    mov r13, r15
+1:  mov r15, rbx
+    mov edi, 59
+    call Ls_exprs
+    mov qword ptr [rbp + X23], r8
+    IF_ERR 94f
+    cmp qword ptr [rbp + X23], 0    # no condition: true
+    je 2f
+    RES2ARG
+    call _val_truthy
+    test rax, rax
+    jz 90f
+2:  mov r15, r12
+    call Ls_stmt
+    mov rdi, rax
+    call Ls_loopctl
+    test rax, rax
+    js 3f
+    jnz 99f
+    jmp 90f
+3:  mov r15, qword ptr [rbp + X22]
+    mov edi, 41
+    call Ls_exprs
+    IF_ERR 94f
+    jmp 1b
+90: mov r15, r13
+    xor eax, eax
+    jmp 99f
+93: ERR "syntax error, unexpected token"
+94: mov eax, SC_ERR
+99: EPI
+
+# foreach (expr as [$k =>] $v) s — over an array (a snapshot: the array
+# loses its owner, so writes made by the body copy it) or an object's items
+#   rbx..r12 value target  r13..X22 key target (r13 0: none)  X23 body
+#   X24 after the body  X25 ARR*  X26 index  [rsp] the subject  [rsp+24] entry
+Ls_foreach:
+    PRO
+    sub rsp, 32
+    mov edi, 40
+    call Lx_expect
+    test rax, rax
+    jz 94f
+    call Lx_or
+    mov qword ptr [rsp], rax
+    mov qword ptr [rsp + 8], rdx
+    mov qword ptr [rsp + 16], rcx
+    IF_ERR 94f
+    LSTR rdi, "as"
+    call Lx_kw
+    test rax, rax
+    jz 93f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 38
+    je 95f
+    mov rbx, r15
+    mov edi, 61                     # the '=' of =>
+    call Ls_scan_to
+    mov r12, r15
+    xor r13d, r13d
+    PEEK r8d, 0
+    cmp r8d, 61
+    jne 1f
+    PEEK r9d, 1
+    cmp r9d, 62
+    jne 93f
+    mov r13, rbx                    # that was the key
+    mov qword ptr [rbp + X22], r12
+    add r15, 2
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 38
+    je 95f
+    mov rbx, r15
+    mov edi, 41
+    call Ls_scan_to
+    mov r12, r15
+1:  PEEK r8d, 0
+    cmp r8d, 41
+    jne 93f
+    inc r15
+    mov qword ptr [rbp + X23], r15
+    call Ls_skip_stmt
+    mov qword ptr [rbp + X24], r15
+    cmp qword ptr [rsp], V_ARRAY
+    jne 90f                         # PHP warns and skips the loop
+    mov rax, qword ptr [rsp + 8]
+    mov qword ptr [rbp + X25], rax
+    test qword ptr [rax + ARR_FLAGS], ARRF_OBJMASK
+    jnz 2f
+    mov qword ptr [rax + ARR_OWNER], 0
+2:  mov qword ptr [rbp + X26], 0
+3:  mov rax, qword ptr [rbp + X25]
+    mov rcx, qword ptr [rbp + X26]
+    cmp rcx, qword ptr [rax + ARR_COUNT]
+    jae 90f
+    imul rcx, rcx, ENT_SIZE
+    add rcx, qword ptr [rax + ARR_ENTRIES]
+    mov qword ptr [rsp + 24], rcx
+    inc qword ptr [rbp + X26]
+    test r13, r13
+    jz 4f
+    mov rdi, r13
+    mov rsi, qword ptr [rbp + X22]
+    mov rdx, qword ptr [rcx + ENT_KEY]
+    mov r8, qword ptr [rcx + ENT_KEY + 16]
+    mov rcx, qword ptr [rcx + ENT_KEY + 8]
+    call Lx_store_lv
+    mov rcx, qword ptr [rsp + 24]
+4:  mov rdi, rbx
+    mov rsi, r12
+    mov rdx, qword ptr [rcx + ENT_VAL]
+    mov r8, qword ptr [rcx + ENT_VAL + 16]
+    mov rcx, qword ptr [rcx + ENT_VAL + 8]
+    call Lx_store_lv
+    IF_ERR 94f
+    mov r15, qword ptr [rbp + X23]
+    call Ls_stmt
+    mov rdi, rax
+    call Ls_loopctl
+    test rax, rax
+    js 3b
+    jnz 99f
+90: mov r15, qword ptr [rbp + X24]
+    xor eax, eax
+    jmp 99f
+95: ERR "foreach by reference is not supported"
+    jmp 94f
+93: ERR "syntax error, unexpected token"
+94: mov eax, SC_ERR
+99: EPI
+
+# return [expr];
+Ls_return:
+    PRO
+    CLR3
+    call Lx_ws
+    cmp r15, r14
+    jae 2f
+    PEEK r8d, 0
+    cmp r8d, 59
+    je 1f
+    call Lx_or
+    SAVE3
+    IF_ERR 94f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 2f
+1:  inc r15
+2:  TLA rdi, T_stmt_ret
+    mov rsi, rbx
+    mov rdx, r12
+    mov rcx, r13
+    call Lx_put
+    mov eax, SC_RET
+    EPI
+94: mov eax, SC_ERR
+    EPI
+
+# code Ls_brkc(code) — break [n]; / continue [n];
+Ls_brkc:
+    PRO
+    mov rbx, rdi
+    mov r12d, 1
+    call Lx_ws
+    PEEK r8d, 0
+    sub r8d, 48
+    cmp r8d, 9
+    ja 1f
+    call Lx_num
+    mov r12, rdx
+    cmp r12, 1
+    jge 1f
+    mov r12d, 1
+1:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 59
+    jne 2f
+    inc r15
+2:  TSTG r12, T_stmt_lvl
+    mov rax, rbx
+    EPI
+
+# try { ... } [catch (A|B $e) { ... }]* [finally { ... }]
+#   rbx code  r12 1 once a catch ran  r13 this catch matches
+#   X22/X23 the catch variable  X24 the exception  [rsp] the pending state
+#   across finally
+Ls_try:
+    PRO
+    sub rsp, 64
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 123
+    jne 93f
+    call Ls_block
+    mov rbx, rax
+    xor r12d, r12d
+1:  LSTR rdi, "catch"
+    call Lx_kw
+    test rax, rax
+    jz 5f
+    mov edi, 40
+    call Lx_expect
+    test rax, rax
+    jz 94f
+    xor r13d, r13d
+2:  call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 92
+    jne 21f
+    inc r15
+21: call Lx_qname
+    test rdx, rdx
+    jz 93f
+    cmp rbx, SC_ERR
+    jne 22f
+    test r12, r12
+    jnz 22f
+    test r13, r13
+    jnz 22f
+    mov rsi, rax
+    TLDG rdi, T_val_exc
+    call _exc_is_a
+    mov r13, rax
+22: call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 124                    # |
+    jne 23f
+    inc r15
+    jmp 2b
+23: mov qword ptr [rbp + X22], 0
+    cmp r8d, 36                     # $e (optional since PHP 8)
+    jne 24f
+    inc r15
+    call Lx_name
+    mov qword ptr [rbp + X22], rax
+    mov qword ptr [rbp + X23], rdx
+24: mov edi, 41
+    call Lx_expect
+    test rax, rax
+    jz 94f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 123
+    jne 93f
+    test r13, r13
+    jz 3f
+    mov r12d, 1                     # this catch handles it
+    call _exc_current
+    mov qword ptr [rbp + X24], rax
+    call _val_clear_error
+    cmp qword ptr [rbp + X22], 0
+    je 25f
+    mov rdi, qword ptr [rbp + X22]
+    mov rsi, qword ptr [rbp + X23]
+    call _var_slot
+    mov rdi, rax
+    mov esi, V_OBJECT
+    mov edx, OBJ_EXCEPTION
+    mov rcx, qword ptr [rbp + X24]
+    call Lx_put
+25: call Ls_block
+    mov rbx, rax
+    jmp 1b
+3:  call Ls_match
+    jmp 1b
+5:  LSTR rdi, "finally"
+    call Lx_kw
+    test rax, rax
+    jz 90f
+    call Lx_ws
+    PEEK r8d, 0
+    cmp r8d, 123
+    jne 93f
+    TLDG rax, T_val_error           # keep what is pending
+    mov qword ptr [rsp], rax
+    TLDG rax, T_val_exc
+    mov qword ptr [rsp + 8], rax
+    TLDG rax, T_val_exc_obj
+    mov qword ptr [rsp + 16], rax
+    TLDG rax, T_stmt_lvl
+    mov qword ptr [rsp + 24], rax
+    TLA r9, T_stmt_ret
+    mov rax, qword ptr [r9]
+    mov qword ptr [rsp + 32], rax
+    mov rax, qword ptr [r9 + 8]
+    mov qword ptr [rsp + 40], rax
+    mov rax, qword ptr [r9 + 16]
+    mov qword ptr [rsp + 48], rax
+    call _val_clear_error
+    call Ls_block
+    test rax, rax
+    jnz 99f                         # the finally block's own outcome wins
+    mov rax, qword ptr [rsp]
+    TSTG rax, T_val_error
+    mov rax, qword ptr [rsp + 8]
+    TSTG rax, T_val_exc
+    mov rax, qword ptr [rsp + 16]
+    TSTG rax, T_val_exc_obj
+    mov rax, qword ptr [rsp + 24]
+    TSTG rax, T_stmt_lvl
+    TLA r9, T_stmt_ret
+    mov rax, qword ptr [rsp + 32]
+    mov qword ptr [r9], rax
+    mov rax, qword ptr [rsp + 40]
+    mov qword ptr [r9 + 8], rax
+    mov rax, qword ptr [rsp + 48]
+    mov qword ptr [r9 + 16], rax
+90: mov rax, rbx
+    jmp 99f
+93: ERR "syntax error, unexpected token"
+94: mov eax, SC_ERR
+99: EPI
