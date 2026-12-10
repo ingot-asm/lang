@@ -1,6 +1,5 @@
-# ingot/lang — draft manifest (P1-0; PACKAGES.md "The manifest"). Read by
-# tools/modules.sh and tools/deps.sh while every package still lives in the
-# framework repository.
+# ingot/lang — the package manifest (the format: ingot-asm/cli README, "The manifest";
+# the design: PACKAGES.md in ingot-asm/framework).
 name         = "ingot/lang"
 version      = "0.1.0"
 description  = "The PHP interpreter: expressions, statements, closures, exceptions, the generic helpers."
