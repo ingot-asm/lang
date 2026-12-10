@@ -6,8 +6,8 @@
 //    void    _expr_exec(ptr, len)        @php: statements separated by ';'
 //    void    _expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
 //    (t,a,b) _closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
-//    (t,a,b) _val_call(t,a,b, argv, argc)          D5: call a closure or a
-//                                        function named by a string
+//    (t,a,b) _exc_class_name(EXC*)               get_class() of an exception
+//                                        (_val_call: Support/Dispatch)
 //
 //  Local conventions
 //    x27 = cursor, x28 = end of input. They are the parser's "globals": the
@@ -2732,31 +2732,10 @@ Lx_vcall:
 10: add sp, sp, #(MAX_ARGS * SLOT_SIZE + 32)
     EPI
 
-// (t,a,b) _val_call(t,a,b, argv, argc) — call a callable value: a closure,
-// or a function named by a string ('strtoupper')
-FN _val_call
-    cmp x0, #V_OBJECT
-    b.ne 2f
-    cmp x1, #OBJ_CLOSURE
-    b.ne 8f
-    mov x0, x2
-    mov x1, x3
-    mov x2, x4
-    b _closure_call
-2:  cmp x0, #V_STR
-    b.ne 8f
-    mov x0, x1
-    mov x1, x2
-    mov x2, x3
-    mov x3, x4
-    b _call_function
-8:  stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    LSTR x0, "Error"
-    LSTR x1, "Value not callable"
-    bl _val_throw
-    NULL3
-    ldp x29, x30, [sp], #16
+// cstr _exc_class_name(EXC*) — leaf: an exception's class (get_class(),
+// the OBJ_EXCEPTION class record's CLS_NAMEOF; Lang/registry.s)
+FN _exc_class_name
+    ldr x0, [x0, #EX_CLASS]
     ret
 
 // n Lx_params(buf) — D6 (from Lx_arrow): cursor at '(': the parameter list
@@ -3621,7 +3600,7 @@ Lx_throw:
     EPI
 
 // (t,a,b) Lx_new() — `new` was read: new Class[(args)]. The exception
-// classes of View/exceptions.s ($message, $code, $previous), stdClass and
+// classes of Lang/exceptions.s ($message, $code, $previous), stdClass and
 // Illuminate\Support\Collection; other names throw Error 'Class "X" not
 // found' (names are resolved as written, against the global namespace).
 //   x19 name  x20 its length  x21 argc  args at [sp]
@@ -3727,7 +3706,7 @@ Lx_ieqc:
     ret
 
 // entry _exc_find(name_ptr, name_len) — the class's row in _exc_classes
-// (View/exceptions.s), or 0
+// (Lang/exceptions.s), or 0
 FN _exc_find
     PRO
     mov x19, x0

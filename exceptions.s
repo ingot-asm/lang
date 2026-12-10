@@ -1,6 +1,6 @@
 // ============================================================================
 //  D6: the PHP exception classes the engine knows: name → parent. Shared by
-//  every target. `new X(...)`, `throw`, `catch (X $e)` (View/Expression) and
+//  every target. `new X(...)`, `throw`, `catch (X $e)` (Lang/Expression) and
 //  get_class() use it; names are fully qualified (as get_class() prints them)
 //  and compare case-insensitively. Throwable (an interface) is the root.
 //  Layout: EXT_NAME (cstr), EXT_PARENT (the parent's name cstr, 0 for the root).

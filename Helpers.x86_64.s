@@ -1,7 +1,8 @@
 # ============================================================================
-#  Blade helpers — the PHP functions a template may call, and the builtin
-#  objects ($loop). The name → handler table is framework/View/functions.s;
-#  the contract is framework/View/ENGINE.md. x86-64 port of Helpers.arm64.s.
+#  Lang helpers — the generic PHP functions an expression may call (types,
+#  arrays, strings, math, json, Str::), and exceptions' methods. Registered
+#  in Lang/registry.s and called through Support/Dispatch; the contract is
+#  framework/View/ENGINE.md. x86-64 port of Helpers.arm64.s.
 #
 #  A function handler is   (t,a,b) handler(argv, argc)
 #  argv points to argc consecutive 24-byte value slots. New strings live in
@@ -195,336 +196,9 @@ Lh_arr:                             # rax = ARR*
 Lh_value:                           # rax, rdx, rcx already set
     LEAVE
 
-# ===========================================================================
-#  Dispatch
-# ===========================================================================
-# (t,a,b) _call_function(name_ptr, name_len, argv, argc)
-FN _call_function
-    ENTER
-    mov rbx, rdi
-    mov r12, rsi
-    mov r13, rdx
-    mov r14, rcx
-    cmp r12, 4                      # D5: DB::… — the DB facade
-    jbe 0f                          # (Database/Connection)
-    movzx eax, byte ptr [rbx]
-    or eax, 0x20
-    cmp eax, 'd'
-    jne 0f
-    movzx eax, byte ptr [rbx + 1]
-    or eax, 0x20
-    cmp eax, 'b'
-    jne 0f
-    cmp word ptr [rbx + 2], 0x3a3a  # "::"
-    jne 0f
-    lea rdi, [rbx + 4]
-    lea rsi, [r12 - 4]
-    mov rdx, r13
-    mov rcx, r14
-    call _db_facade
-    LEAVE
-0:  LA r15, _blade_functions
-1:  mov rdx, qword ptr [r15]
-    test rdx, rdx
-    jz 8f
-    mov rdi, rbx
-    mov rsi, r12
-    call _h_ieq
-    test rax, rax
-    jnz 2f
-    add r15, 16
-    jmp 1b
-2:  mov rdi, r13
-    mov rsi, r14
-    call qword ptr [r15 + 8]
-    LEAVE
-8:  LSTR rdi, "Call to undefined function"
-    call _val_set_error
-    jmp Lh_null
-
-# (t,a,b) _call_method(recv_slot, name_ptr, name_len, argv, argc)
-# Methods are (class, name, handler) rows in h_methods; a method handler is
-# (t,a,b) handler(recv_slot, argv, argc).
-FN _call_method
-    ENTER 16
-    mov rbx, rdi
-    mov r12, rsi
-    mov r13, rdx
-    mov qword ptr [rsp], rcx
-    mov qword ptr [rsp + 8], r8
-    cmp qword ptr [rbx], V_ARRAY        # D6: a Collection (Support/Collection)
-    jne 7f
-    mov rax, qword ptr [rbx + 8]
-    test byte ptr [rax + ARR_FLAGS], ARRF_COLL
-    jz 8f
-    call _coll_method                   # same arguments
-    LEAVE
-7:  cmp qword ptr [rbx], V_OBJECT
-    jne 8f
-    mov r14, qword ptr [rbx + 8]    # class id
-    cmp r14, OBJ_DBCONN             # D5: a database connection
-    jne 0f
-    mov rdi, rbx
-    mov rsi, r12
-    mov rdx, r13
-    mov rcx, qword ptr [rsp]
-    mov r8, qword ptr [rsp + 8]
-    call _db_method
-    LEAVE
-0:  LA r15, h_methods
-1:  mov rax, qword ptr [r15]
-    test rax, rax
-    jz 8f
-    cmp rax, r14
-    jne 3f
-    mov rdi, r12
-    mov rsi, r13
-    mov rdx, qword ptr [r15 + 8]
-    call _h_ieq
-    test rax, rax
-    jnz 2f
-3:  add r15, 24
-    jmp 1b
-2:  mov rdi, rbx
-    mov rsi, qword ptr [rsp]
-    mov rdx, qword ptr [rsp + 8]
-    call qword ptr [r15 + 16]
-    LEAVE
-8:  LSTR rdi, "Call to undefined method"
-    call _val_set_error
-    jmp Lh_null
-
-# (t,a,b) _obj_prop(t,a,b, name_ptr, name_len) — V_UNDEF when unknown
-# Properties are (class, name, getter) rows in h_props; a getter is
-# (t,a,b) getter(instance).
-FN _obj_prop
-    ENTER
-    mov rbx, rsi                    # class
-    mov r12, rdx                    # instance
-    mov r13, rcx
-    mov r14, r8
-    cmp rdi, V_OBJECT
-    jne 8f
-    LA r15, h_props
-1:  mov rax, qword ptr [r15]
-    test rax, rax
-    jz 8f
-    cmp rax, rbx
-    jne 3f
-    mov rdi, r13
-    mov rsi, r14
-    mov rdx, qword ptr [r15 + 8]
-    call _h_ieq
-    test rax, rax
-    jnz 2f
-3:  add r15, 24
-    jmp 1b
-2:  mov rdi, r12
-    call qword ptr [r15 + 16]
-    LEAVE
-8:  mov rax, V_UNDEF
-    xor edx, edx
-    xor ecx, ecx
-    LEAVE
-
-# (ptr, len) _obj_to_str(t,a,b) — builtin objects have no string form
-# (ptr, len) _obj_to_str(t,a,b) — $loop has no string form; the component
-# objects (attribute bags, slots) are rendered by Components.x86_64.s
-FN _obj_to_str
-    cmp rsi, OBJ_LOOP
-    jne 1f
-    lea rax, [rip + h_empty]
-    xor edx, edx
-    ret
-1:  jmp _comp_obj_to_str
-
-# ---------------------------------------------------------------------------
-#  $loop  (OBJ_LOOP, instance = LOOP*) — leaf getters, rdi = LOOP*
-# ---------------------------------------------------------------------------
-_lp_index:
-    mov rdx, qword ptr [rdi + LOOP_INDEX]
-    jmp 9f
-_lp_iteration:
-    mov rdx, qword ptr [rdi + LOOP_INDEX]
-    inc rdx
-    jmp 9f
-_lp_remaining:
-    mov rax, qword ptr [rdi + LOOP_COUNT]
-    test rax, rax
-    js 8f
-    sub rax, qword ptr [rdi + LOOP_INDEX]
-    lea rdx, [rax - 1]
-    jmp 9f
-_lp_count:
-    mov rdx, qword ptr [rdi + LOOP_COUNT]
-    test rdx, rdx
-    js 8f
-    jmp 9f
-_lp_depth:
-    mov rdx, qword ptr [rdi + LOOP_DEPTH]
-    jmp 9f
-_lp_first:
-    xor edx, edx
-    cmp qword ptr [rdi + LOOP_INDEX], 0
-    sete dl
-    jmp 7f
-_lp_last:
-    mov rax, qword ptr [rdi + LOOP_INDEX]
-    inc rax
-    xor edx, edx
-    cmp qword ptr [rdi + LOOP_COUNT], rax
-    sete dl
-    jmp 7f
-_lp_even:                           # iteration (index + 1) is even
-    mov rdx, qword ptr [rdi + LOOP_INDEX]
-    and edx, 1
-    jmp 7f
-_lp_odd:
-    mov rdx, qword ptr [rdi + LOOP_INDEX]
-    and edx, 1
-    xor edx, 1
-    jmp 7f
-_lp_parent:
-    mov rcx, qword ptr [rdi + LOOP_PARENT]
-    test rcx, rcx
-    jz 8f
-    mov eax, V_OBJECT
-    mov edx, OBJ_LOOP
-    ret
-7:  mov eax, V_BOOL
-    xor ecx, ecx
-    ret
-8:  xor eax, eax
-    xor edx, edx
-    xor ecx, ecx
-    ret
-9:  mov eax, V_INT
-    xor ecx, ecx
-    ret
-
 SECTION_CSTRING
-hp_index:     .asciz "index"
-hp_iteration: .asciz "iteration"
-hp_remaining: .asciz "remaining"
-hp_count:     .asciz "count"
-hp_first:     .asciz "first"
-hp_last:      .asciz "last"
-hp_even:      .asciz "even"
-hp_odd:       .asciz "odd"
-hp_depth:     .asciz "depth"
-hp_parent:    .asciz "parent"
-
-SECTION_CONST
-.p2align 3
-# class, name, getter
-h_props:
-    .quad OBJ_LOOP, hp_index, _lp_index
-    .quad OBJ_LOOP, hp_iteration, _lp_iteration
-    .quad OBJ_LOOP, hp_remaining, _lp_remaining
-    .quad OBJ_LOOP, hp_count, _lp_count
-    .quad OBJ_LOOP, hp_first, _lp_first
-    .quad OBJ_LOOP, hp_last, _lp_last
-    .quad OBJ_LOOP, hp_even, _lp_even
-    .quad OBJ_LOOP, hp_odd, _lp_odd
-    .quad OBJ_LOOP, hp_depth, _lp_depth
-    .quad OBJ_LOOP, hp_parent, _lp_parent
-    .quad OBJ_SLOT, hp_attributes, _sp_attributes
-    .quad 0, 0, 0
-# class, name, handler — handlers in Components.x86_64.s
-h_methods:
-    .quad OBJ_ATTRS, hm_merge, _am_merge
-    .quad OBJ_ATTRS, hm_class, _am_class
-    .quad OBJ_ATTRS, hm_style, _am_style
-    .quad OBJ_ATTRS, hm_only, _am_only
-    .quad OBJ_ATTRS, hm_except, _am_except
-    .quad OBJ_ATTRS, hm_has, _am_has
-    .quad OBJ_ATTRS, hm_has_any, _am_has_any
-    .quad OBJ_ATTRS, hm_get, _am_get
-    .quad OBJ_ATTRS, hm_first, _am_first
-    .quad OBJ_ATTRS, hm_where_starts, _am_where_starts_with
-    .quad OBJ_ATTRS, hm_that_starts, _am_where_starts_with
-    .quad OBJ_ATTRS, hm_where_not_starts, _am_where_doesnt_start_with
-    .quad OBJ_ATTRS, hm_prepends, _am_prepends
-    .quad OBJ_ATTRS, hm_is_empty, _am_is_empty
-    .quad OBJ_ATTRS, hm_is_not_empty, _am_is_not_empty
-    .quad OBJ_ATTRS, hm_to_html, _am_to_html
-    .quad OBJ_ATTRS, hm_all, _am_all
-    .quad OBJ_ATTRS, hm_get_attributes, _am_all
-    .quad OBJ_SLOT, hm_is_empty, _sm_is_empty
-    .quad OBJ_SLOT, hm_is_not_empty, _sm_is_not_empty
-    .quad OBJ_SLOT, hm_to_html, _sm_to_html
-    # $errors (ViewErrorBag) — handlers in Session.x86_64.s
-    .quad OBJ_ERRORS, hm_has, _em_has
-    .quad OBJ_ERRORS, hm_any, _em_any
-    .quad OBJ_ERRORS, hm_first, _em_first
-    .quad OBJ_ERRORS, hm_get, _em_get
-    .quad OBJ_ERRORS, hm_all, _em_all
-    .quad OBJ_ERRORS, hm_count, _em_count
-    .quad OBJ_ERRORS, hm_is_empty, _em_is_empty
-    .quad OBJ_ERRORS, hm_is_not_empty, _em_is_not_empty
-    .quad OBJ_ERRORS, hm_get_bag, _em_get_bag
-    # session() — Session.x86_64.s
-    .quad OBJ_SESSION, hm_get, _ssm_get
-    .quad OBJ_SESSION, hm_has, _ssm_has
-    .quad OBJ_SESSION, hm_token, _ssm_token
-    # auth() — Auth/Guard.x86_64.s
-    .quad OBJ_AUTH, hm_check, _aum_check
-    .quad OBJ_AUTH, hm_guest, _aum_guest
-    .quad OBJ_AUTH, hm_id, _aum_id
-    .quad OBJ_AUTH, hm_user, _aum_user
-    .quad OBJ_AUTH, hm_guard, _aum_guard
-    # app(), app('translator') — Translation/Translator.x86_64.s
-    .quad OBJ_APP, hm_get_locale, _apm_get_locale
-    .quad OBJ_APP, hm_current_locale, _apm_get_locale
-    .quad OBJ_APP, hm_is_locale, _apm_is_locale
-    .quad OBJ_TRANSLATOR, hm_get, _tm_get
-    .quad OBJ_TRANSLATOR, hm_choice, _tm_choice
-    .quad OBJ_TRANSLATOR, hm_has, _tm_has
-    .quad OBJ_TRANSLATOR, hm_get_locale, _apm_get_locale
-    # D6: exception objects (catch ($e), new Exception(...))
-    .quad OBJ_EXCEPTION, hm_get_message, _exm_get_message
-    .quad OBJ_EXCEPTION, hm_get_code, _exm_get_code
-    .quad OBJ_EXCEPTION, hm_get_previous, _exm_get_previous
-    .quad 0, 0, 0
-
-SECTION_CSTRING
-hp_attributes:       .asciz "attributes"
-hm_merge:            .asciz "merge"
-hm_get_message:      .asciz "getmessage"
 h_cls_coll:          .asciz "Illuminate\\Support\\Collection"
-h_cls_sqlconn:       .asciz "Illuminate\\Database\\SQLiteConnection"
-hm_get_code:         .asciz "getcode"
-hm_get_previous:     .asciz "getprevious"
-hm_any:               .asciz "any"
-hm_count:             .asciz "count"
-hm_get_bag:           .asciz "getbag"
-hm_token:             .asciz "token"
-hm_check:             .asciz "check"
-hm_guest:             .asciz "guest"
-hm_id:                .asciz "id"
-hm_user:              .asciz "user"
-hm_guard:             .asciz "guard"
-hm_get_locale:        .asciz "getlocale"
-hm_current_locale:    .asciz "currentlocale"
-hm_is_locale:         .asciz "islocale"
-hm_choice:            .asciz "choice"
-hm_class:             .asciz "class"
-hm_style:             .asciz "style"
-hm_only:              .asciz "only"
-hm_except:            .asciz "except"
-hm_has:               .asciz "has"
-hm_has_any:           .asciz "hasany"
-hm_get:               .asciz "get"
-hm_first:             .asciz "first"
-hm_where_starts:      .asciz "wherestartswith"
-hm_that_starts:       .asciz "thatstartwith"
-hm_where_not_starts:  .asciz "wheredoesntstartwith"
-hm_prepends:          .asciz "prepends"
-hm_is_empty:          .asciz "isempty"
-hm_is_not_empty:      .asciz "isnotempty"
-hm_to_html:           .asciz "tohtml"
-hm_all:               .asciz "all"
-hm_get_attributes:    .asciz "getattributes"
+
 
 # Str::plural word lists (a subset of doctrine/inflector)
 SECTION_CSTRING
@@ -1246,27 +920,21 @@ HANDLER _bf_is_callable
     mov rcx, qword ptr [rbx + 8]
     cmp rax, V_OBJECT
     jne 1f
-    xor eax, eax
-    cmp rcx, OBJ_CLOSURE
-    sete al
+    mov rdi, rcx
+    call _obj_class
+    test rax, rax
+    jz Lh_false
+    mov rax, qword ptr [rax + CLS_INVOKE]
     jmp Lh_bool
 1:  cmp rax, V_STR
     jne Lh_false
-    mov r13, rcx
-    mov r14, qword ptr [rbx + 16]
-    LA r15, _blade_functions
-2:  mov rdx, qword ptr [r15]
-    test rdx, rdx
-    jz Lh_false
-    mov rdi, r13
-    mov rsi, r14
-    call _h_ieq
-    test rax, rax
-    jnz Lh_true
-    add r15, 16
-    jmp 2b
+    mov rdi, rcx
+    mov rsi, qword ptr [rbx + 16]
+    call _helper_find
+    jmp Lh_bool
 
-# D6: get_class($obj) — the class name of an object
+# D6: get_class($obj) — the class name of an object: stdClass, Collection,
+# or the builtin class's CLS_NAMEOF / CLS_NAME (registered by its owner)
 HANDLER _bf_get_class
     NEED 1
     mov rax, qword ptr [rbx]
@@ -1286,17 +954,21 @@ HANDLER _bf_get_class
     jmp 8f
 3:  cmp rax, V_OBJECT
     jne 9f
-    cmp rcx, OBJ_EXCEPTION
-    jne 4f
-    mov rdi, qword ptr [rdx + EX_CLASS]
+    mov r14, rdx
+    mov rdi, rcx
+    call _obj_class
+    test rax, rax
+    jz 9f
+    mov rcx, qword ptr [rax + CLS_NAMEOF]
+    test rcx, rcx
+    jz 4f
+    mov rdi, r14
+    call rcx
+    mov rdi, rax
     jmp 8f
-4:  cmp rcx, OBJ_CLOSURE
-    jne 5f
-    LSTR rdi, "Closure"
-    jmp 8f
-5:  cmp rcx, OBJ_DBCONN
-    jne 9f
-    LA rdi, h_cls_sqlconn
+4:  mov rdi, qword ptr [rax + CLS_NAME]
+    test rdi, rdi
+    jz 9f
 8:  mov r13, rdi
     call _str_len
     mov rdx, rax

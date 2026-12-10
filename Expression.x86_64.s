@@ -7,8 +7,8 @@
 #    void    _expr_exec(ptr, len)        @php: statements separated by ';'
 #    void    _expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
 #    (t,a,b) _closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
-#    (t,a,b) _val_call(t,a,b, argv, argc)          D5: call a closure or a
-#                                        function named by a string
+#    (t,a,b) _exc_class_name(EXC*)               get_class() of an exception
+#                                        (_val_call: Support/Dispatch)
 #
 #  Local conventions
 #    r15 = cursor, r14 = end of input (arm64: x27/x28). They are the parser's
@@ -2860,30 +2860,10 @@ Lx_vcall:
 9:  NULL3
 10: EPI
 
-# (t,a,b) _val_call(t,a,b, argv, argc) — call a callable value: a closure,
-# or a function named by a string ('strtoupper')
-FN _val_call
-    cmp rdi, V_OBJECT
-    jne 2f
-    cmp rsi, OBJ_CLOSURE
-    jne 8f
-    mov rdi, rdx
-    mov rsi, rcx
-    mov rdx, r8
-    jmp _closure_call
-2:  cmp rdi, V_STR
-    jne 8f
-    mov rdi, rsi
-    mov rsi, rdx
-    mov rdx, rcx
-    mov rcx, r8
-    jmp _call_function
-8:  sub rsp, 8
-    LSTR rdi, "Error"
-    LSTR rsi, "Value not callable"
-    call _val_throw
-    add rsp, 8
-    NULL3
+# cstr _exc_class_name(EXC*) — leaf: an exception's class (get_class(),
+# the OBJ_EXCEPTION class record's CLS_NAMEOF; Lang/registry.s)
+FN _exc_class_name
+    mov rax, qword ptr [rdi + EX_CLASS]
     ret
 
 # n Lx_params(buf) — D6 (from Lx_arrow): cursor at '(': the parameter list
@@ -3802,7 +3782,7 @@ Lx_throw:
     EPI
 
 # (t,a,b) Lx_new() — `new` was read: new Class[(args)]. The exception
-# classes of View/exceptions.s ($message, $code, $previous), stdClass and
+# classes of Lang/exceptions.s ($message, $code, $previous), stdClass and
 # Illuminate\Support\Collection; other names throw Error 'Class "X" not
 # found' (names are resolved as written, against the global namespace).
 #   rbx name  r12 its length  r13 argc  args at [rsp]  X22 the message
@@ -3914,7 +3894,7 @@ Lx_ieqc:
     ret
 
 # entry _exc_find(name_ptr, name_len) — the class's row in _exc_classes
-# (View/exceptions.s), or 0
+# (Lang/exceptions.s), or 0
 FN _exc_find
     PRO
     mov rbx, rdi

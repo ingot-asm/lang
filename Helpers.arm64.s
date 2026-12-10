@@ -1,7 +1,8 @@
 // ============================================================================
-//  Blade helpers — the PHP functions a template may call, and the builtin
-//  objects ($loop). The name → handler table is framework/View/functions.s;
-//  the contract is framework/View/ENGINE.md.
+//  Lang helpers — the generic PHP functions an expression may call (types,
+//  arrays, strings, math, json, Str::), and exceptions' methods. Registered
+//  in Lang/registry.s and called through Support/Dispatch; the contract is
+//  framework/View/ENGINE.md.
 //
 //  A function handler is   (t,a,b) handler(argv, argc)
 //  argv points to argc consecutive 24-byte value slots. New strings live in
@@ -188,339 +189,9 @@ Lh_arr:                             // x0 = ARR*
 Lh_value:                           // x0, x1, x2 already set
     LEAVE
 
-// ===========================================================================
-//  Dispatch
-// ===========================================================================
-// (t,a,b) _call_function(name_ptr, name_len, argv, argc)
-FN _call_function
-    ENTER
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    mov x22, x3
-    cmp x20, #4                     // D5: DB::… — the DB facade
-    b.ls 0f                         // (Database/Connection)
-    ldrb w9, [x19]
-    orr w9, w9, #0x20
-    cmp w9, #'d'
-    b.ne 0f
-    ldrb w9, [x19, #1]
-    orr w9, w9, #0x20
-    cmp w9, #'b'
-    b.ne 0f
-    ldrh w9, [x19, #2]
-    mov w10, #0x3a3a                // "::"
-    cmp w9, w10
-    b.ne 0f
-    add x0, x19, #4
-    sub x1, x20, #4
-    mov x2, x21
-    mov x3, x22
-    bl _db_facade
-    LEAVE
-0:  LA x23, _blade_functions
-1:  ldr x2, [x23]
-    cbz x2, 8f
-    mov x0, x19
-    mov x1, x20
-    bl _h_ieq
-    cbnz x0, 2f
-    add x23, x23, #16
-    b 1b
-2:  ldr x9, [x23, #8]
-    mov x0, x21
-    mov x1, x22
-    blr x9
-    LEAVE
-8:  LSTR x0, "Call to undefined function"
-    bl _val_set_error
-    b Lh_null
-
-// (t,a,b) _call_method(recv_slot, name_ptr, name_len, argv, argc)
-// Methods are (class, name, handler) rows in h_methods; a method handler is
-// (t,a,b) handler(recv_slot, argv, argc).
-FN _call_method
-    ENTER
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    mov x22, x3
-    mov x23, x4
-    ldr x9, [x19]
-    cmp x9, #V_ARRAY                // D6: a Collection (Support/Collection)
-    b.ne 7f
-    ldr x10, [x19, #8]
-    ldr x10, [x10, #ARR_FLAGS]
-    tbz x10, #1, 8f
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    mov x3, x22
-    mov x4, x23
-    bl _coll_method
-    LEAVE
-7:  cmp x9, #V_OBJECT
-    b.ne 8f
-    ldr x24, [x19, #8]              // class id
-    cmp x24, #OBJ_DBCONN            // D5: a database connection
-    b.ne 0f
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    mov x3, x22
-    mov x4, x23
-    bl _db_method
-    LEAVE
-0:  LA x25, h_methods
-1:  ldr x9, [x25]
-    cbz x9, 8f
-    cmp x9, x24
-    b.ne 3f
-    mov x0, x20
-    mov x1, x21
-    ldr x2, [x25, #8]
-    bl _h_ieq
-    cbnz x0, 2f
-3:  add x25, x25, #24
-    b 1b
-2:  ldr x9, [x25, #16]
-    mov x0, x19
-    mov x1, x22
-    mov x2, x23
-    blr x9
-    LEAVE
-8:  LSTR x0, "Call to undefined method"
-    bl _val_set_error
-    b Lh_null
-
-// (t,a,b) _obj_prop(t,a,b, name_ptr, name_len) — V_UNDEF when unknown
-// Properties are (class, name, getter) rows in h_props; a getter is
-// (t,a,b) getter(instance).
-FN _obj_prop
-    ENTER
-    mov x19, x1                     // class
-    mov x20, x2                     // instance
-    mov x21, x3
-    mov x22, x4
-    cmp x0, #V_OBJECT
-    b.ne 8f
-    LA x23, h_props
-1:  ldr x9, [x23]
-    cbz x9, 8f
-    cmp x9, x19
-    b.ne 3f
-    mov x0, x21
-    mov x1, x22
-    ldr x2, [x23, #8]
-    bl _h_ieq
-    cbnz x0, 2f
-3:  add x23, x23, #24
-    b 1b
-2:  ldr x9, [x23, #16]
-    mov x0, x20
-    blr x9
-    LEAVE
-8:  mov x0, #V_UNDEF
-    mov x1, #0
-    mov x2, #0
-    LEAVE
-
-// (ptr, len) _obj_to_str(t,a,b) — $loop has no string form; the component
-// objects (attribute bags, slots) are rendered by Components.arm64.s
-FN _obj_to_str
-    cmp x1, #OBJ_LOOP
-    b.ne 1f
-    LA x0, h_empty
-    mov x1, #0
-    ret
-1:  b _comp_obj_to_str
-
-// ---------------------------------------------------------------------------
-//  $loop  (OBJ_LOOP, instance = LOOP*) — leaf getters
-// ---------------------------------------------------------------------------
-_lp_index:
-    ldr x1, [x0, #LOOP_INDEX]
-    b 9f
-_lp_iteration:
-    ldr x1, [x0, #LOOP_INDEX]
-    add x1, x1, #1
-    b 9f
-_lp_remaining:
-    ldr x9, [x0, #LOOP_COUNT]
-    tbnz x9, #63, 8f
-    ldr x10, [x0, #LOOP_INDEX]
-    sub x1, x9, x10
-    sub x1, x1, #1
-    b 9f
-_lp_count:
-    ldr x1, [x0, #LOOP_COUNT]
-    tbnz x1, #63, 8f
-    b 9f
-_lp_depth:
-    ldr x1, [x0, #LOOP_DEPTH]
-    b 9f
-_lp_first:
-    ldr x9, [x0, #LOOP_INDEX]
-    cmp x9, #0
-    cset x1, eq
-    b 7f
-_lp_last:
-    ldr x9, [x0, #LOOP_COUNT]
-    ldr x10, [x0, #LOOP_INDEX]
-    add x10, x10, #1
-    cmp x9, x10
-    cset x1, eq
-    b 7f
-_lp_even:                           // iteration (index + 1) is even
-    ldr x9, [x0, #LOOP_INDEX]
-    tst x9, #1
-    cset x1, ne
-    b 7f
-_lp_odd:
-    ldr x9, [x0, #LOOP_INDEX]
-    tst x9, #1
-    cset x1, eq
-    b 7f
-_lp_parent:
-    ldr x2, [x0, #LOOP_PARENT]
-    cbz x2, 8f
-    mov x0, #V_OBJECT
-    mov x1, #OBJ_LOOP
-    ret
-7:  mov x0, #V_BOOL
-    mov x2, #0
-    ret
-8:  mov x0, #V_NULL
-    mov x1, #0
-    mov x2, #0
-    ret
-9:  mov x0, #V_INT
-    mov x2, #0
-    ret
-
 SECTION_CSTRING
-hp_index:     .asciz "index"
-hp_iteration: .asciz "iteration"
-hp_remaining: .asciz "remaining"
-hp_count:     .asciz "count"
-hp_first:     .asciz "first"
-hp_last:      .asciz "last"
-hp_even:      .asciz "even"
-hp_odd:       .asciz "odd"
-hp_depth:     .asciz "depth"
-hp_parent:    .asciz "parent"
-
-SECTION_CONST
-.p2align 3
-// class, name, getter
-h_props:
-    .quad OBJ_LOOP, hp_index, _lp_index
-    .quad OBJ_LOOP, hp_iteration, _lp_iteration
-    .quad OBJ_LOOP, hp_remaining, _lp_remaining
-    .quad OBJ_LOOP, hp_count, _lp_count
-    .quad OBJ_LOOP, hp_first, _lp_first
-    .quad OBJ_LOOP, hp_last, _lp_last
-    .quad OBJ_LOOP, hp_even, _lp_even
-    .quad OBJ_LOOP, hp_odd, _lp_odd
-    .quad OBJ_LOOP, hp_depth, _lp_depth
-    .quad OBJ_LOOP, hp_parent, _lp_parent
-    .quad OBJ_SLOT, hp_attributes, _sp_attributes
-    .quad 0, 0, 0
-// class, name, handler — handlers in Components.arm64.s
-h_methods:
-    .quad OBJ_ATTRS, hm_merge, _am_merge
-    .quad OBJ_ATTRS, hm_class, _am_class
-    .quad OBJ_ATTRS, hm_style, _am_style
-    .quad OBJ_ATTRS, hm_only, _am_only
-    .quad OBJ_ATTRS, hm_except, _am_except
-    .quad OBJ_ATTRS, hm_has, _am_has
-    .quad OBJ_ATTRS, hm_has_any, _am_has_any
-    .quad OBJ_ATTRS, hm_get, _am_get
-    .quad OBJ_ATTRS, hm_first, _am_first
-    .quad OBJ_ATTRS, hm_where_starts, _am_where_starts_with
-    .quad OBJ_ATTRS, hm_that_starts, _am_where_starts_with
-    .quad OBJ_ATTRS, hm_where_not_starts, _am_where_doesnt_start_with
-    .quad OBJ_ATTRS, hm_prepends, _am_prepends
-    .quad OBJ_ATTRS, hm_is_empty, _am_is_empty
-    .quad OBJ_ATTRS, hm_is_not_empty, _am_is_not_empty
-    .quad OBJ_ATTRS, hm_to_html, _am_to_html
-    .quad OBJ_ATTRS, hm_all, _am_all
-    .quad OBJ_ATTRS, hm_get_attributes, _am_all
-    .quad OBJ_SLOT, hm_is_empty, _sm_is_empty
-    .quad OBJ_SLOT, hm_is_not_empty, _sm_is_not_empty
-    .quad OBJ_SLOT, hm_to_html, _sm_to_html
-    // $errors (ViewErrorBag) — handlers in Session.arm64.s
-    .quad OBJ_ERRORS, hm_has, _em_has
-    .quad OBJ_ERRORS, hm_any, _em_any
-    .quad OBJ_ERRORS, hm_first, _em_first
-    .quad OBJ_ERRORS, hm_get, _em_get
-    .quad OBJ_ERRORS, hm_all, _em_all
-    .quad OBJ_ERRORS, hm_count, _em_count
-    .quad OBJ_ERRORS, hm_is_empty, _em_is_empty
-    .quad OBJ_ERRORS, hm_is_not_empty, _em_is_not_empty
-    .quad OBJ_ERRORS, hm_get_bag, _em_get_bag
-    // session() — Session.arm64.s
-    .quad OBJ_SESSION, hm_get, _ssm_get
-    .quad OBJ_SESSION, hm_has, _ssm_has
-    .quad OBJ_SESSION, hm_token, _ssm_token
-    // auth() — Auth/Guard.arm64.s
-    .quad OBJ_AUTH, hm_check, _aum_check
-    .quad OBJ_AUTH, hm_guest, _aum_guest
-    .quad OBJ_AUTH, hm_id, _aum_id
-    .quad OBJ_AUTH, hm_user, _aum_user
-    .quad OBJ_AUTH, hm_guard, _aum_guard
-    // app(), app('translator') — Translation/Translator.arm64.s
-    .quad OBJ_APP, hm_get_locale, _apm_get_locale
-    .quad OBJ_APP, hm_current_locale, _apm_get_locale
-    .quad OBJ_APP, hm_is_locale, _apm_is_locale
-    .quad OBJ_TRANSLATOR, hm_get, _tm_get
-    .quad OBJ_TRANSLATOR, hm_choice, _tm_choice
-    .quad OBJ_TRANSLATOR, hm_has, _tm_has
-    .quad OBJ_TRANSLATOR, hm_get_locale, _apm_get_locale
-    // D6: exception objects (catch ($e), new Exception(…))
-    .quad OBJ_EXCEPTION, hm_get_message, _exm_get_message
-    .quad OBJ_EXCEPTION, hm_get_code, _exm_get_code
-    .quad OBJ_EXCEPTION, hm_get_previous, _exm_get_previous
-    .quad 0, 0, 0
-
-SECTION_CSTRING
-hp_attributes:       .asciz "attributes"
-hm_merge:            .asciz "merge"
-hm_get_message:      .asciz "getmessage"
 h_cls_coll:          .asciz "Illuminate\\Support\\Collection"
-h_cls_sqlconn:       .asciz "Illuminate\\Database\\SQLiteConnection"
-hm_get_code:         .asciz "getcode"
-hm_get_previous:     .asciz "getprevious"
-hm_any:              .asciz "any"
-hm_count:            .asciz "count"
-hm_get_bag:          .asciz "getbag"
-hm_token:            .asciz "token"
-hm_check:            .asciz "check"
-hm_guest:            .asciz "guest"
-hm_id:               .asciz "id"
-hm_user:             .asciz "user"
-hm_guard:            .asciz "guard"
-hm_get_locale:       .asciz "getlocale"
-hm_current_locale:   .asciz "currentlocale"
-hm_is_locale:        .asciz "islocale"
-hm_choice:           .asciz "choice"
-hm_class:            .asciz "class"
-hm_style:            .asciz "style"
-hm_only:             .asciz "only"
-hm_except:           .asciz "except"
-hm_has:              .asciz "has"
-hm_has_any:          .asciz "hasany"
-hm_get:              .asciz "get"
-hm_first:            .asciz "first"
-hm_where_starts:     .asciz "wherestartswith"
-hm_that_starts:      .asciz "thatstartwith"
-hm_where_not_starts: .asciz "wheredoesntstartwith"
-hm_prepends:         .asciz "prepends"
-hm_is_empty:         .asciz "isempty"
-hm_is_not_empty:     .asciz "isnotempty"
-hm_to_html:          .asciz "tohtml"
-hm_all:              .asciz "all"
-hm_get_attributes:   .asciz "getattributes"
+
 
 // Str::plural word lists (a subset of doctrine/inflector)
 SECTION_CSTRING
@@ -1208,30 +879,27 @@ HANDLER _bf_is_object
     bl h_is_object
     b Lh_bool
 
-// D6: is_callable($v) — closures, and strings naming a known function
+// D6: is_callable($v) — invokable objects (closures: CLS_INVOKE), and
+// strings naming a registered function
 HANDLER _bf_is_callable
     NEED 1
     ldp x9, x10, [x19]
     cmp x9, #V_OBJECT
     b.ne 1f
-    cmp x10, #OBJ_CLOSURE
-    cset x0, eq
+    mov x0, x10
+    bl _obj_class
+    cbz x0, Lh_false
+    ldr x0, [x0, #CLS_INVOKE]
     b Lh_bool
 1:  cmp x9, #V_STR
     b.ne Lh_false
-    ldr x21, [x19, #16]
-    LA x22, _blade_functions
-2:  ldr x2, [x22]
-    cbz x2, Lh_false
     mov x0, x10
-    mov x1, x21
-    bl _h_ieq
-    cbnz x0, Lh_true
-    ldr x10, [x19, #8]
-    add x22, x22, #16
-    b 2b
+    ldr x1, [x19, #16]
+    bl _helper_find
+    b Lh_bool
 
-// D6: get_class($obj) — the class name of an object
+// D6: get_class($obj) — the class name of an object: stdClass, Collection,
+// or the builtin class's CLS_NAMEOF / CLS_NAME (registered by its owner)
 HANDLER _bf_get_class
     NEED 1
     ldp x9, x10, [x19]
@@ -1248,17 +916,17 @@ HANDLER _bf_get_class
     b 8f
 3:  cmp x9, #V_OBJECT
     b.ne 9f
-    cmp x10, #OBJ_EXCEPTION
-    b.ne 4f
-    ldr x0, [x11, #EX_CLASS]
+    mov x21, x11
+    mov x0, x10
+    bl _obj_class
+    cbz x0, 9f
+    ldr x9, [x0, #CLS_NAMEOF]
+    cbz x9, 4f
+    mov x0, x21
+    blr x9
     b 8f
-4:  cmp x10, #OBJ_CLOSURE
-    b.ne 5f
-    LSTR x0, "Closure"
-    b 8f
-5:  cmp x10, #OBJ_DBCONN
-    b.ne 9f
-    LA x0, h_cls_sqlconn
+4:  ldr x0, [x0, #CLS_NAME]
+    cbz x0, 9f
 8:  mov x19, x0
     bl _str_len
     mov x1, x0
