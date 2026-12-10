@@ -3,20 +3,20 @@
 #  (moved from View/Blade in phase R: Lang below View). Per thread, in TLS
 #  (T_view_vars, VAR_* in view.inc); View/Blade's _view_reset empties it.
 #
-#    slot  _var_find(name_ptr, name_len)        newest visible binding, or 0
-#    slot  _var_slot(name_ptr, name_len)        the current frame's, created
-#    cell  _var_make_ref(name_ptr, name_len)    D6: use (&$x)
-#    void  _var_bind_ref(name_ptr, name_len, cell)
-#    saved _view_frame_push() / _view_frame_pop(saved)
-#    (saved, saved_iso) _view_frame_push_isolated() / _view_frame_pop_isolated(…)
-#    void  _view_share_mark()                   View::share(): visible everywhere
+#    slot  _lang_var_find(name_ptr, name_len)        newest visible binding, or 0
+#    slot  _lang_var_slot(name_ptr, name_len)        the current frame's, created
+#    cell  _lang_var_make_ref(name_ptr, name_len)    D6: use (&$x)
+#    void  _lang_var_bind_ref(name_ptr, name_len, cell)
+#    saved _lang_view_frame_push() / _lang_view_frame_pop(saved)
+#    (saved, saved_iso) _lang_view_frame_push_isolated() / _lang_view_frame_pop_isolated(…)
+#    void  _lang_view_share_mark()                   View::share(): visible everywhere
 # ============================================================================
 .include "ingot.inc"
 
 SECTION_TEXT
-# slot _var_find(name_ptr, name_len) — newest binding of the name, or 0.
+# slot _lang_var_find(name_ptr, name_len) — newest binding of the name, or 0.
 # Below an isolated frame (@each, components) only shared variables show.
-FN _var_find
+FN _lang_var_find
     ENTER 16
     mov rbx, rdi
     mov r12, rsi
@@ -48,7 +48,7 @@ FN _var_find
     mov rdi, [r15 + VAR_NAME]
     mov rsi, rbx
     mov rdx, r12
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jz 1b
     lea rax, [r15 + VAR_SLOT]
@@ -59,10 +59,10 @@ FN _var_find
 8:  xor eax, eax
     LEAVE
 
-# slot _var_slot(name_ptr, name_len) — the binding in the current frame,
+# slot _lang_var_slot(name_ptr, name_len) — the binding in the current frame,
 # created if absent. A new binding starts as a copy of the same name from an
 # outer frame (PHP passes an include its parent's variables by value), else null.
-FN _var_slot
+FN _lang_var_slot
     ENTER 16
     mov rbx, rdi
     mov r12, rsi
@@ -79,7 +79,7 @@ FN _var_slot
     mov rdi, [r15 + VAR_NAME]
     mov rsi, rbx
     mov rdx, r12
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jz 1b
     lea rax, [r15 + VAR_SLOT]
@@ -89,7 +89,7 @@ FN _var_slot
 4:  LEAVE
 5:  mov rdi, rbx                        # outer binding to copy from?
     mov rsi, r12
-    call _var_find
+    call _lang_var_find
     mov [rsp], rax
     TLDG r13, T_view_var_count
     cmp r13, MAX_VARS
@@ -144,7 +144,7 @@ var_raw:
     mov rdi, [r15 + VAR_NAME]
     mov rsi, rbx
     mov rdx, r12
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jz 1b
     mov rax, r15
@@ -153,7 +153,7 @@ var_raw:
     LEAVE
 
 # VAR* var_raw_make(name_ptr, name_len) — var_raw, the binding created by
-# _var_slot first when absent; 0 when the scope stack is full
+# _lang_var_slot first when absent; 0 when the scope stack is full
 var_raw_make:
     ENTER
     mov rbx, rdi
@@ -163,16 +163,16 @@ var_raw_make:
     jnz 9f
     mov rdi, rbx
     mov rsi, r12
-    call _var_slot
+    call _lang_var_slot
     mov rdi, rbx
     mov rsi, r12
     call var_raw
 9:  LEAVE
 
-# cell _var_make_ref(name_ptr, name_len) — D6, `use (&$x)`: the current
+# cell _lang_var_make_ref(name_ptr, name_len) — D6, `use (&$x)`: the current
 # frame's binding of the name becomes a reference (created as null when
 # absent); returns its cell, which the closure binds to the same name
-FN _var_make_ref
+FN _lang_var_make_ref
     ENTER
     call var_raw_make
     test rax, rax
@@ -183,7 +183,7 @@ FN _var_make_ref
     mov rax, [rbx + SLOT_A]
     LEAVE
 1:  mov edi, SLOT_SIZE
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 8f
     mov rcx, [rbx]
@@ -204,9 +204,9 @@ FN _var_make_ref
 8:  TLA rax, T_var_overflow             # no room: a throwaway cell
     LEAVE
 
-# void _var_bind_ref(name_ptr, name_len, cell) — D6: bind the name in the
+# void _lang_var_bind_ref(name_ptr, name_len, cell) — D6: bind the name in the
 # current frame to a reference cell
-FN _var_bind_ref
+FN _lang_var_bind_ref
     ENTER
     mov r13, rdx
     call var_raw_make
@@ -217,23 +217,23 @@ FN _var_bind_ref
     mov qword ptr [rax + VAR_SLOT + 16], 0
 9:  LEAVE
 
-# saved _view_frame_push() — open a frame (include, component)
-FN _view_frame_push
+# saved _lang_view_frame_push() — open a frame (include, component)
+FN _lang_view_frame_push
     TLDG rax, T_view_frame_base
     TLDG rcx, T_view_var_count
     TSTG rcx, T_view_frame_base
     ret
 
-# void _view_frame_pop(saved) — drop the frame's variables
-FN _view_frame_pop
+# void _lang_view_frame_pop(saved) — drop the frame's variables
+FN _lang_view_frame_pop
     TLDG rcx, T_view_frame_base
     TSTG rcx, T_view_var_count
     TSTG rdi, T_view_frame_base
     ret
 
-# (saved, saved_iso) _view_frame_push_isolated() — a frame that sees only
+# (saved, saved_iso) _lang_view_frame_push_isolated() — a frame that sees only
 # the shared variables of the frames below (@each items, components)
-FN _view_frame_push_isolated
+FN _lang_view_frame_push_isolated
     TLDG rax, T_view_frame_base
     TLDG rdx, T_view_iso_base
     TLDG rcx, T_view_var_count
@@ -241,17 +241,17 @@ FN _view_frame_push_isolated
     TSTG rcx, T_view_iso_base
     ret
 
-# void _view_frame_pop_isolated(saved, saved_iso)
-FN _view_frame_pop_isolated
+# void _lang_view_frame_pop_isolated(saved, saved_iso)
+FN _lang_view_frame_pop_isolated
     TLDG rcx, T_view_frame_base
     TSTG rcx, T_view_var_count
     TSTG rdi, T_view_frame_base
     TSTG rsi, T_view_iso_base
     ret
 
-# void _view_share_mark() — the variables bound so far are View::share()d:
+# void _lang_view_share_mark() — the variables bound so far are View::share()d:
 # isolated frames still see them. Call after binding the shared data.
-FN _view_share_mark
+FN _lang_view_share_mark
     TLDG rcx, T_view_var_count
     TSTG rcx, T_view_shared_count
     ret

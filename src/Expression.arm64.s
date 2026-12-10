@@ -2,12 +2,12 @@
 //  Blade expressions — a recursive-descent parser that evaluates a PHP
 //  expression subset as it reads it (no AST). Contract: framework/View/ENGINE.md
 //
-//    (t,a,b) _expr_eval(ptr, len)        one expression, trailing input = error
-//    void    _expr_exec(ptr, len)        @php: statements separated by ';'
-//    void    _expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
-//    (t,a,b) _closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
-//    (t,a,b) _exc_class_name(EXC*)               get_class() of an exception
-//                                        (_val_call: Support/Dispatch)
+//    (t,a,b) _lang_expr_eval(ptr, len)        one expression, trailing input = error
+//    void    _lang_expr_exec(ptr, len)        @php: statements separated by ';'
+//    void    _lang_expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
+//    (t,a,b) _lang_closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
+//    (t,a,b) _lang_exc_class_name(EXC*)               get_class() of an exception
+//                                        (_core_val_call: Support/Dispatch)
 //
 //  Local conventions
 //    x27 = cursor, x28 = end of input. They are the parser's "globals": the
@@ -32,8 +32,6 @@ l_x_eol:    .byte 10, 0
 l_x_scalar: .asciz "scalar"
 l_x_empty:  .byte 0
 l_x_error:  .asciz "Error"
-l_x_coll_lc: .asciz "illuminate\\support\\collection"
-l_x_coll_c:  .asciz "Collection"
 l_x_cnf1:   .asciz "Class \""
 l_x_cnf2:   .asciz "\" not found"
 l_xc_inf: .asciz "inf"
@@ -154,7 +152,7 @@ Lpk1_\@:
 
 .macro ERR msg
     LSTR x0, "\msg"
-    bl _val_set_error
+    bl _core_val_set_error
 .endm
 
 .macro NULL3
@@ -197,8 +195,8 @@ Lom\@:
 //  Public entry points
 // ===========================================================================
 
-// (t,a,b) _expr_eval(ptr, len)
-FN _expr_eval
+// (t,a,b) _lang_expr_eval(ptr, len)
+FN _lang_expr_eval
     ENTER
     mov x27, x0
     add x28, x0, x1
@@ -224,10 +222,10 @@ FN _expr_eval
 2:  NULL3
     LEAVE
 
-// void _expr_exec(ptr, len)
+// void _lang_expr_exec(ptr, len)
 // D6: statements (if, loops, try, return …) run by Ls_stmt; a `return` or a
 // stray break/continue ends the block.
-FN _expr_exec
+FN _lang_expr_exec
     ENTER
     mov x27, x0
     add x28, x0, x1
@@ -243,8 +241,8 @@ FN _expr_exec
 9:  TSTG x19, T_expr_skip, x9
     LEAVE
 
-// void _expr_assign(lv_ptr, lv_len, t, a, b)
-FN _expr_assign
+// void _lang_expr_assign(lv_ptr, lv_len, t, a, b)
+FN _lang_expr_assign
     ENTER
     TLDG x19, T_expr_skip
     SKIP_OFF
@@ -450,7 +448,7 @@ Lx_put:
 Lx_readvar:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _var_find
+    bl _lang_var_find
     cbz x0, 1f
     ldr x1, [x0, #8]
     ldr x2, [x0, #16]
@@ -501,13 +499,13 @@ Lx_xor:
     mov x23, x1
     mov x24, x2
     LOAD3
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x25, ne
     mov x0, x22
     mov x1, x23
     mov x2, x24
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x0, ne
     eor x20, x0, x25
@@ -547,7 +545,7 @@ Lx_tern:
     b.eq 5f
     IF_SKIP 4f
     LOAD3
-    bl _val_truthy
+    bl _core_val_truthy
     cbz x0, 3f
     bl Lx_or                        // taken: middle
     SAVE3
@@ -573,7 +571,7 @@ Lx_tern:
 5:  add x27, x27, #1
     IF_SKIP 7f
     LOAD3
-    bl _val_truthy
+    bl _core_val_truthy
     cbz x0, 51f
     SKIP_ON
     bl Lx_coal
@@ -673,13 +671,13 @@ Lx_sc:
     cbz x0, 9f
     IF_SKIP 5f
     LOAD3
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x0, ne
     cmp x0, x24                     // true for or / false for and decides
     b.eq 4f
     blr x23
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x20, ne
     mov x19, #V_BOOL
@@ -763,7 +761,7 @@ Lu_not:
     add x27, x27, #1
     bl Lx_unary
     IF_SKIP Lu_null
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x1, eq
     mov x0, #V_BOOL
@@ -776,7 +774,7 @@ Lu_neg:
     mov x3, #V_INT                  // PHP compiles -x as x * -1
     mov x4, #-1
     mov x5, #0
-    bl _val_mul
+    bl _core_val_mul
     b Lu_out
 Lu_pos:
     add x27, x27, #1
@@ -785,7 +783,7 @@ Lu_pos:
     mov x3, #V_INT                  // and +x as x * 1
     mov x4, #1
     mov x5, #0
-    bl _val_mul
+    bl _core_val_mul
     b Lu_out
 Lu_at:
     add x27, x27, #1
@@ -863,28 +861,28 @@ Lu_cast:
     IF_SKIP Lu_null
     cmp x22, #1
     b.ne 6f
-    bl _val_to_int
+    bl _core_val_to_int
     mov x1, x0
     mov x0, #V_INT
     mov x2, #0
     b Lu_out
 6:  cmp x22, #6
     b.ne 1f
-    bl _val_to_float
+    bl _core_val_to_float
     mov x1, x0
     mov x0, #V_FLOAT
     mov x2, #0
     b Lu_out
 1:  cmp x22, #2
     b.ne 2f
-    bl _val_to_str
+    bl _core_val_to_str
     mov x2, x1
     mov x1, x0
     mov x0, #V_STR
     b Lu_out
 2:  cmp x22, #3
     b.ne 3f
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x1, ne
     mov x0, #V_BOOL
@@ -929,7 +927,7 @@ Lx_pow:
     mov x4, x1
     mov x5, x2
     LOAD3
-    bl _val_pow
+    bl _core_val_pow
     SAVE3
     b 9f
 2:  mov x19, #V_NULL
@@ -985,7 +983,7 @@ Lx_post:
     mov x4, x25
     mov x5, x26
     LOAD3
-    bl _val_index
+    bl _core_val_index
     SAVE3
     b 1b
 21: mov x19, #V_NULL
@@ -1017,7 +1015,7 @@ Lx_post:
     LOAD3
     mov x3, x24
     mov x4, x25
-    bl _val_prop
+    bl _core_val_prop
     SAVE3
     b 1b
 8:  ERR "syntax error, expected a property name"
@@ -1154,29 +1152,29 @@ Lv_assign:
     mov x5, x21
     cmp x23, #2
     b.ne 1f
-    bl _val_add
+    bl _core_val_add
     b 7f
 1:  cmp x23, #3
     b.ne 2f
-    bl _val_sub
+    bl _core_val_sub
     b 7f
 2:  cmp x23, #4
     b.ne 3f
-    bl _val_mul
+    bl _core_val_mul
     b 7f
 3:  cmp x23, #5
     b.ne 4f
-    bl _val_div
+    bl _core_val_div
     b 7f
 4:  cmp x23, #6
     b.ne 5f
-    bl _val_concat
+    bl _core_val_concat
     b 7f
 5:  cmp x23, #7
     b.ne 6f
-    bl _val_mod
+    bl _core_val_mod
     b 7f
-6:  bl _val_pow
+6:  bl _core_val_pow
 7:  SAVE3
 Lv_store:
     TLDG x9, T_val_error
@@ -1298,7 +1296,7 @@ Lx_incdec:
     SAVE3
     mov x0, x1
     mov x1, x2
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     cbz x0, 6f
     LOAD3
 5:  mov x3, #V_INT
@@ -1306,9 +1304,9 @@ Lx_incdec:
     mov x5, #0
     cmp x23, #10
     b.ne 51f
-    bl _val_add
+    bl _core_val_add
     EPI
-51: bl _val_sub
+51: bl _core_val_sub
     EPI
 6:  ERR "Unsupported: string increment/decrement"
     b 8f
@@ -1456,11 +1454,11 @@ Lx_store_lv:
     cbz x1, Ls_syntax
     mov x22, x0
     mov x23, x1
-    bl _var_find
+    bl _lang_var_find
     mov x24, x0                     // visible binding (maybe a parent frame's)
     mov x0, x22
     mov x1, x23
-    bl _var_slot
+    bl _lang_var_slot
     mov x25, x0                     // binding in the current frame
     cbz x25, Ls_full
     bl Lx_ws
@@ -1504,7 +1502,7 @@ Ls_loop:
     mov x1, #V_STR
     mov x2, x22
     mov x3, x23
-    bl _arr_slot
+    bl _core_arr_slot
     mov x25, x0
     b Ls_loop
 Ls_index:
@@ -1517,7 +1515,7 @@ Ls_index:
     mov x0, x25
     bl Lx_vivify
     cbz x0, Ls_out
-    bl _arr_push
+    bl _core_arr_push
     mov x25, x0
     b Ls_loop
 2:  bl Lx_or
@@ -1536,7 +1534,7 @@ Ls_index:
     mov x1, x22
     mov x2, x23
     mov x3, x24
-    bl _arr_slot
+    bl _core_arr_slot
     mov x25, x0
     b Ls_loop
 Ls_final:
@@ -1611,7 +1609,7 @@ Lx_list_lv:
     mov x0, x20
     ldp x1, x2, [sp]
     ldr x3, [sp, #16]
-    bl _arr_find
+    bl _core_arr_find
     mov x9, x0
     mov x0, #V_NULL
     mov x1, #0
@@ -1656,7 +1654,7 @@ Lx_vivify:
     ldr x11, [x10, #ARR_FLAGS]
     tbnz x11, #0, 6f
     mov x0, x19
-    bl _arr_cow
+    bl _core_arr_cow
     b 9f
 2:  cmp x9, #V_NULL
     b.le 3f
@@ -1665,7 +1663,7 @@ Lx_vivify:
     ldr x10, [x19, #8]
     cbnz x10, 7f
 3:  mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, 9f
     mov x9, #V_ARRAY
     stp x9, x0, [x19]
@@ -1838,7 +1836,7 @@ Lx_num:
     b 57b
 60: sub x0, x27, x21                // strtod on the digits without '_'
     add x0, x0, #1
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 8f
     mov x9, x0
     mov x10, x21
@@ -1850,7 +1848,7 @@ Lx_num:
     strb w11, [x9], #1
     b 61b
 62: sub x1, x9, x0
-    bl _flt_strtod
+    bl _math_flt_strtod
     mov x1, x0
     mov x0, #V_FLOAT
     mov x2, #0
@@ -1902,7 +1900,7 @@ Lx_sq:
     mov x2, x20
     EPI
 4:  mov x0, x20
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 7f
     mov x22, x0
     mov x23, x0
@@ -1950,7 +1948,7 @@ Lda0_\@:
     mov x0, #V_STR
     mov x1, x21
     mov x2, x22
-    bl _val_concat
+    bl _core_val_concat
     mov x21, x1
     mov x22, x2
 Lda1_\@:
@@ -1997,7 +1995,7 @@ Lx_dq:
     mov x28, x20
     sub x0, x20, x19
     add x0, x0, #1
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, Ldq_oom
     mov x19, x0
     mov x20, x0
@@ -2024,7 +2022,7 @@ Ldq_brace:
     DQ_FLUSH
     add x27, x27, #1
     bl Lx_or
-    bl _val_to_str
+    bl _core_val_to_str
     mov x25, x0
     mov x26, x1
     mov w0, #125                    // }
@@ -2040,7 +2038,7 @@ Ldq_dollar:
     cbz x0, Ldq_lit
     DQ_FLUSH
     bl Lx_dq_var
-    bl _val_to_str
+    bl _core_val_to_str
     DQ_APPEND
     b Ldq_loop
 Ldq_esc:
@@ -2231,7 +2229,7 @@ Lx_dq_var:
     mov x3, x0
     mov x4, x1
     LOAD3
-    bl _val_prop
+    bl _core_val_prop
     SAVE3
     b 9f
 2:  add x27, x27, #1
@@ -2282,7 +2280,7 @@ Lx_dq_var:
     mov x4, x23
     mov x5, x24
     LOAD3
-    bl _val_index
+    bl _core_val_index
     SAVE3
     b 9f
 8:  ERR "syntax error in string interpolation"
@@ -2297,7 +2295,7 @@ Lx_arrlit:
     mov x20, #0
     IF_SKIP 1f
     mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     mov x20, x0
 1:  bl Lx_ws
     PEEK w9, 0
@@ -2327,7 +2325,7 @@ Lx_arrlit:
     mov x1, x21
     mov x2, x22
     mov x3, x23
-    bl _arr_slot
+    bl _core_arr_slot
     mov x1, x24
     mov x2, x25
     mov x3, x26
@@ -2335,7 +2333,7 @@ Lx_arrlit:
     b 5f
 4:  cbz x20, 5f
     mov x0, x20
-    bl _arr_push
+    bl _core_arr_push
     mov x1, x21
     mov x2, x22
     mov x3, x23
@@ -2584,7 +2582,7 @@ Lx_empty:
     bl Lx_expect
     IF_SKIP 9f
     LOAD3
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x1, eq
     mov x0, #V_BOOL
@@ -2673,7 +2671,7 @@ Lx_fcall:
     mov x1, x20
     mov x2, sp
     mov x3, x21
-    bl _call_function
+    bl _core_call_function
     b 10f
 9:  NULL3
 10: add sp, sp, #(MAX_ARGS * SLOT_SIZE)
@@ -2701,7 +2699,7 @@ Lx_mcall:
     mov x2, x20
     add x3, sp, #32
     mov x4, x21
-    bl _call_method
+    bl _core_call_method
     b 10f
 9:  NULL3
 10: add sp, sp, #(MAX_ARGS * SLOT_SIZE + 32)
@@ -2726,15 +2724,15 @@ Lx_vcall:
     ldr x2, [sp, #16]
     add x3, sp, #32
     mov x4, x21
-    bl _val_call
+    bl _core_val_call
     b 10f
 9:  NULL3
 10: add sp, sp, #(MAX_ARGS * SLOT_SIZE + 32)
     EPI
 
-// cstr _exc_class_name(EXC*) — leaf: an exception's class (get_class(),
+// cstr _lang_exc_class_name(EXC*) — leaf: an exception's class (get_class(),
 // the OBJ_EXCEPTION class record's CLS_NAMEOF; Lang/registry.s)
-FN _exc_class_name
+FN _lang_exc_class_name
     ldr x0, [x0, #EX_CLASS]
     ret
 
@@ -2881,7 +2879,7 @@ Lx_arrow:
     mov x9, #CLP_SIZE
     mul x0, x19, x9
     add x0, x0, #CL_SIZE
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 82f
     mov x23, x0
     stp x20, x21, [x23, #CL_BODY]
@@ -2946,14 +2944,14 @@ Lx_arrow:
     stp x9, x10, [sp, #-16]!
     mov x1, x21
     mov x2, x22
-    bl _mem_eq
+    bl _core_mem_eq
     ldp x9, x10, [sp], #16
     cbnz x0, 72b
 751: add x9, x9, #1
     b 75b
 76: mov x0, x21
     mov x1, x22
-    bl _var_find
+    bl _lang_var_find
     cbz x0, 72b
     ldr x9, [x0]
     cmn x9, #1                      // V_UNDEF
@@ -2962,12 +2960,12 @@ Lx_arrow:
     ldr x0, [x23, #CL_CAPS]
     cbnz x0, 77f
     mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     str x0, [x23, #CL_CAPS]
 77: mov x1, #V_STR
     mov x2, x21
     mov x3, x22
-    bl _arr_slot
+    bl _core_arr_slot
     ldp x9, xzr, [sp], #16
     ldp x1, x2, [x9]
     ldr x3, [x9, #16]
@@ -2986,10 +2984,10 @@ Lx_arrow:
 99: add sp, sp, #(CL_MAXP * CLP_SIZE)
     EPI
 
-// (t,a,b) _closure_call(CLOSURE*, argv, argc) — a frame that sees only the
+// (t,a,b) _lang_closure_call(CLOSURE*, argv, argc) — a frame that sees only the
 // captured variables and the parameters (plus View::share()d data), the
 // body evaluated in it
-FN _closure_call
+FN _lang_closure_call
     ENTER
     mov x19, x0
     mov x20, x1
@@ -3000,9 +2998,9 @@ FN _closure_call
     ldp x0, x1, [x19, #CL_BODY]
     mov x2, x20
     mov x3, x21
-    bl _call_function
+    bl _core_call_function
     LEAVE
-0:  bl _view_frame_push_isolated
+0:  bl _lang_view_frame_push_isolated
     mov x22, x0
     mov x23, x1
     ldr x24, [x19, #CL_CAPS]        // captured variables
@@ -3018,10 +3016,10 @@ FN _closure_call
     b.ne 11f
     ldp x0, x1, [x25, #ENT_KEY + 8]
     ldr x2, [x25, #ENT_VAL + 8]
-    bl _var_bind_ref
+    bl _lang_var_bind_ref
     b 2f
 11: ldp x0, x1, [x25, #ENT_KEY + 8]
-    bl _var_slot
+    bl _lang_var_slot
     ldp x1, x2, [x25, #ENT_VAL]
     ldr x3, [x25, #ENT_VAL + 16]
     bl Lx_put
@@ -3043,19 +3041,19 @@ FN _closure_call
     mov x9, #SLOT_SIZE              // the argument
     madd x26, x24, x9, x20
     ldp x0, x1, [x25, #CLP_NAME]
-    bl _var_slot
+    bl _lang_var_slot
     ldp x1, x2, [x26]
     ldr x3, [x26, #16]
     bl Lx_put
     b 6f
 5:  ldp x0, x1, [x25, #CLP_DEF]     // its default
     cbz x0, 8f
-    bl _expr_eval
+    bl _lang_expr_eval
     mov x26, x0
     mov x27, x1
     mov x28, x2
     ldp x0, x1, [x25, #CLP_NAME]
-    bl _var_slot
+    bl _lang_var_slot
     mov x1, x26
     mov x2, x27
     mov x3, x28
@@ -3063,12 +3061,12 @@ FN _closure_call
 6:  add x24, x24, #1
     b 4b
 60: mov x0, #0
-    bl _arr_new
+    bl _core_arr_new
     mov x26, x0
 61: cmp x24, x21
     b.hs 62f
     mov x0, x26
-    bl _arr_push
+    bl _core_arr_push
     mov x9, #SLOT_SIZE
     madd x9, x24, x9, x20
     ldp x1, x2, [x9]
@@ -3077,7 +3075,7 @@ FN _closure_call
     add x24, x24, #1
     b 61b
 62: ldp x0, x1, [x25, #CLP_NAME]
-    bl _var_slot
+    bl _lang_var_slot
     mov x1, #V_ARRAY
     mov x2, x26
     mov x3, #0
@@ -3085,7 +3083,7 @@ FN _closure_call
 7:  ldp x0, x1, [x19, #CL_BODY]
     ldr x9, [x19, #CL_KIND]         // D6: a { body } runs as statements
     cbnz x9, 71f
-    bl _expr_eval
+    bl _lang_expr_eval
     b 72f
 71: bl Ls_run_body
 72: mov x24, x0
@@ -3094,13 +3092,13 @@ FN _closure_call
     b 9f
 8:  LSTR x0, "ArgumentCountError"   // PHP adds "passed in <file> on line <n>"
     LSTR x1, "Too few arguments to function {closure}()"
-    bl _val_throw
+    bl _core_val_throw
     mov x24, #V_NULL
     mov x25, #0
     mov x26, #0
 9:  mov x0, x22
     mov x1, x23
-    bl _view_frame_pop_isolated
+    bl _lang_view_frame_pop_isolated
     mov x0, x24
     mov x1, x25
     mov x2, x26
@@ -3114,7 +3112,7 @@ Lx_to_array:
     ldr x9, [x1, #ARR_FLAGS]
     tbz x9, #0, 9f                  // already a plain array
     mov x0, x1
-    bl _arr_clone
+    bl _core_arr_clone
     ldr x9, [x0, #ARR_FLAGS]
     and x9, x9, #-2
     str x9, [x0, #ARR_FLAGS]
@@ -3122,11 +3120,11 @@ Lx_to_array:
     b 8f
 2:  SAVE3
     mov x0, #1
-    bl _arr_new
+    bl _core_arr_new
     mov x22, x0
     cmp x19, #V_NULL
     b.le 7f
-    bl _arr_push
+    bl _core_arr_push
     mov x1, x19
     mov x2, x20
     mov x3, x21
@@ -3144,18 +3142,18 @@ Lx_to_object:
     ldr x9, [x1, #ARR_FLAGS]
     tbnz x9, #0, 9f                 // already an object
     mov x0, x1
-    bl _arr_clone
+    bl _core_arr_clone
     b 6f
 2:  SAVE3
     mov x0, #1
-    bl _arr_new
+    bl _core_arr_new
     mov x22, x0
     cmp x19, #V_NULL
     b.le 5f
     mov x1, #V_STR
     LA x2, l_x_scalar
     mov x3, #6
-    bl _arr_slot
+    bl _core_arr_slot
     mov x1, x19
     mov x2, x20
     mov x3, x21
@@ -3273,41 +3271,41 @@ Lm_mul:
 9:  ldp x29, x30, [sp], #16
     ret
 
-Lo_add:    b _val_add
-Lo_sub:    b _val_sub
-Lo_mul:    b _val_mul
-Lo_div:    b _val_div
-Lo_mod:    b _val_mod
-Lo_concat: b _val_concat
+Lo_add:    b _core_val_add
+Lo_sub:    b _core_val_sub
+Lo_mul:    b _core_val_mul
+Lo_div:    b _core_val_div
+Lo_mod:    b _core_val_mod
+Lo_concat: b _core_val_concat
 
 Lo_eq:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_loose_eq
+    bl _core_val_loose_eq
     b Lo_bool
 Lo_ne:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_loose_eq
+    bl _core_val_loose_eq
     cmp x0, #0
     cset x0, eq
     b Lo_bool
 Lo_id:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_strict_eq
+    bl _core_val_strict_eq
     b Lo_bool
 Lo_nid:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_strict_eq
+    bl _core_val_strict_eq
     cmp x0, #0
     cset x0, eq
     b Lo_bool
 Lo_cmp:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_compare
+    bl _core_val_compare
     sxtw x1, w0
     mov x0, #V_INT
     mov x2, #0
@@ -3328,14 +3326,14 @@ Lo_swap:
 Lo_lt:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_compare
+    bl _core_val_compare
     cmp w0, #0
     cset x0, lt
     b Lo_bool
 Lo_le:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _val_compare
+    bl _core_val_compare
     cmp w0, #0
     cset x0, le
     b Lo_bool
@@ -3343,7 +3341,7 @@ Lo_gt:                              // a > b is b < a (PHP swaps the operands)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl Lo_swap
-    bl _val_compare
+    bl _core_val_compare
     cmp w0, #0
     cset x0, lt
     b Lo_bool
@@ -3351,7 +3349,7 @@ Lo_ge:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl Lo_swap
-    bl _val_compare
+    bl _core_val_compare
     cmp w0, #0
     cset x0, le
 Lo_bool:
@@ -3373,7 +3371,7 @@ Lo_bool:
 // a { body }. Parameters as Lx_params, then `use ($a, &$b)`, an optional
 // return type, and the body (kept as source; its end found lexically).
 // use ($a) copies the value now (as PHP); use (&$b) turns the binding into
-// a reference whose cell the closure shares (_var_make_ref).
+// a reference whose cell the closure shares (_lang_var_make_ref).
 //   x19 parameters  x20 body start  x21 body length  x22 use count
 //   x23 record  x26 the caller's skip flag
 Lx_closure:
@@ -3457,7 +3455,7 @@ Lx_closure:
     mov x9, #CLP_SIZE               // --- the closure record ---
     mul x0, x19, x9
     add x0, x0, #CL_SIZE
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 82f
     mov x23, x0
     stp x20, x21, [x23, #CL_BODY]
@@ -3485,16 +3483,16 @@ Lx_closure:
     ldr x0, [x23, #CL_CAPS]
     cbnz x0, 72f
     mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     str x0, [x23, #CL_CAPS]
 72: mov x1, #V_STR
     ldp x2, x3, [x25]
-    bl _arr_slot
+    bl _core_arr_slot
     mov x21, x0                     // its slot in CL_CAPS
     ldr x9, [x25, #16]
     cbz x9, 73f
     ldp x0, x1, [x25]               // by reference
-    bl _var_make_ref
+    bl _lang_var_make_ref
     mov x9, #V_REF
     stp x9, x0, [x21]
     str xzr, [x21, #16]
@@ -3528,7 +3526,7 @@ Lx_named_closure:
     mov x19, x0
     mov x20, x1
     mov x0, #CL_SIZE
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 9f
     stp x19, x20, [x0, #CL_BODY]
     stp xzr, xzr, [x0, #CL_NP]
@@ -3590,12 +3588,12 @@ Lx_throw:
     mov x19, x2
     ldr x0, [x19, #EX_CLASS]
     ldr x1, [x19, #EX_MSG]
-    bl _val_throw
+    bl _core_val_throw
     TSTG x19, T_val_exc_obj, x9
     b 9f
 8:  LA x0, l_x_error
     LSTR x1, "Can only throw objects"
-    bl _val_throw
+    bl _core_val_throw
 9:  NULL3
     EPI
 
@@ -3629,12 +3627,12 @@ Lx_new:
     cbnz x9, 90f
     mov x0, x19
     mov x1, x20
-    bl _exc_find
+    bl _lang_exc_find
     cbz x0, 3f
     ldr x0, [x0, #EXT_NAME]
     mov x1, sp
     mov x2, x21
-    bl _exc_new
+    bl _lang_exc_new
     b 99f
 3:  mov x0, x19
     mov x1, x20
@@ -3642,7 +3640,7 @@ Lx_new:
     bl Lx_ieq
     cbz x0, 4f
     mov x0, #0
-    bl _arr_new
+    bl _core_arr_new
     ldr x9, [x0, #ARR_FLAGS]
     orr x9, x9, #ARRF_OBJECT
     str x9, [x0, #ARR_FLAGS]
@@ -3650,30 +3648,36 @@ Lx_new:
     mov x0, #V_ARRAY
     mov x2, #0
     b 99f
-4:  mov x0, x19
+4:  REG_BOUNDS x6, x7, arrclass    // an array class (ARRAY_CLASS): Collection
+46: cmp x6, x7                      // (Lx_ieq leaves x6 and x7 alone)
+    b.hs 5f
+    mov x0, x19
     mov x1, x20
-    LA x2, l_x_coll_lc
+    ldr x2, [x6, #AC_LCNAME]
     bl Lx_ieq
-    cbz x0, 5f
-    mov x0, sp
+    cbnz x0, 47f
+    add x6, x6, #AC_SIZE
+    b 46b
+47: mov x0, sp
     mov x1, x21
-    bl _coll_construct
+    ldr x9, [x6, #AC_NEW]
+    blr x9
     b 99f
 5:  add x0, x20, #20                // Error: Class "X" not found
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 90f
     mov x22, x0
     LA x1, l_x_cnf1
-    bl _buf_cstr
+    bl _core_buf_cstr
     mov x1, x19
     mov x2, x20
-    bl _mem_copy
+    bl _core_mem_copy
     LA x1, l_x_cnf2
-    bl _buf_cstr
+    bl _core_buf_cstr
     strb wzr, [x0]
     LA x0, l_x_error
     mov x1, x22
-    bl _val_throw
+    bl _core_val_throw
     b 90f
 80: ERR "syntax error, expected a class name"
 90: NULL3
@@ -3705,13 +3709,13 @@ Lx_ieqc:
 4:  mov x0, #0
     ret
 
-// entry _exc_find(name_ptr, name_len) — the class's row in _exc_classes
+// entry _lang_exc_find(name_ptr, name_len) — the class's row in _lang_exc_classes
 // (Lang/exceptions.s), or 0
-FN _exc_find
+FN _lang_exc_find
     PRO
     mov x19, x0
     mov x20, x1
-    LA x21, _exc_classes
+    LA x21, _lang_exc_classes
 1:  ldr x2, [x21, #EXT_NAME]
     cbz x2, 8f
     mov x0, x19
@@ -3725,9 +3729,9 @@ FN _exc_find
 9:  mov x0, x21
     EPI
 
-// bool _exc_is_a(class_cstr, name_ptr, name_len) — is the class (0 = an
+// bool _lang_exc_is_a(class_cstr, name_ptr, name_len) — is the class (0 = an
 // engine error, taken as Error) the named class or one of its descendants?
-FN _exc_is_a
+FN _lang_exc_is_a
     PRO
     mov x19, x0
     mov x20, x1
@@ -3740,20 +3744,20 @@ FN _exc_is_a
     bl Lx_ieqc
     cbnz x0, 9f
     mov x0, x19
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x19
-    bl _exc_find
+    bl _lang_exc_find
     cbz x0, 9f
     ldr x19, [x0, #EXT_PARENT]
     cbnz x19, 1b
     mov x0, #0
 9:  EPI
 
-// EXC* _exc_current() — the pending error as an exception object: the
+// EXC* _lang_exc_current() — the pending error as an exception object: the
 // thrown object itself when there is one, else a new one (class Error for
 // an engine error)
-FN _exc_current
+FN _lang_exc_current
     PRO
     TLDG x19, T_val_exc
     TLDG x20, T_val_error
@@ -3772,12 +3776,12 @@ FN _exc_current
 2:  cbnz x20, 3f
     LA x20, l_x_empty
 3:  mov x0, #EX_SIZE
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 9f
     mov x21, x0
     stp x19, x20, [x21, #EX_CLASS]
     mov x0, x20
-    bl _str_len
+    bl _core_str_len
     str x0, [x21, #EX_MLEN]
     mov x9, #V_INT
     stp x9, xzr, [x21, #EX_CODE]
@@ -3787,15 +3791,15 @@ FN _exc_current
     mov x0, x21
 9:  EPI
 
-// (t,a,b) _exc_new(class_cstr, argv, argc) — new <Exception>($message = "",
+// (t,a,b) _lang_exc_new(class_cstr, argv, argc) — new <Exception>($message = "",
 // $code = 0, $previous = null)
-FN _exc_new
+FN _lang_exc_new
     PRO
     mov x19, x0
     mov x20, x1
     mov x21, x2
     mov x0, #EX_SIZE
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 9f
     mov x22, x0
     str x19, [x22, #EX_CLASS]
@@ -3804,8 +3808,8 @@ FN _exc_new
     cbz x21, 1f
     ldp x0, x1, [x20]
     ldr x2, [x20, #16]
-    bl _val_to_str
-    bl _arena_dup
+    bl _core_val_to_str
+    bl _core_arena_dup
     cbnz x0, 1f
     LA x0, l_x_empty
     mov x1, #0
@@ -4203,7 +4207,7 @@ Ls_cond:
     TLDG x9, T_val_error
     cbnz x9, 9f
     LOAD3
-    bl _val_truthy
+    bl _core_val_truthy
     cmp x0, #0
     cset x0, ne
     EPI
@@ -4396,7 +4400,7 @@ Ls_for:
     TLDG x9, T_val_error
     cbnz x9, 94f
     cbz x23, 2f                     // no condition: true
-    bl _val_truthy
+    bl _core_val_truthy
     cbz x0, 90f
 2:  mov x27, x20
     bl Ls_stmt
@@ -4602,7 +4606,7 @@ Ls_try:
     mov x2, x1
     mov x1, x0
     TLDG x0, T_val_exc
-    bl _exc_is_a
+    bl _lang_exc_is_a
     mov x21, x0
 22: bl Lx_ws
     PEEK w9, 0
@@ -4626,13 +4630,13 @@ Ls_try:
     b.ne 93f
     cbz x21, 3f
     mov x20, #1                     // this catch handles it
-    bl _exc_current
+    bl _lang_exc_current
     mov x24, x0
-    bl _val_clear_error
+    bl _core_val_clear_error
     cbz x22, 25f
     mov x0, x22
     mov x1, x23
-    bl _var_slot
+    bl _lang_var_slot
     mov x1, #V_OBJECT
     mov x2, #OBJ_EXCEPTION
     mov x3, x24
@@ -4660,7 +4664,7 @@ Ls_try:
     ldr x12, [x9, #16]
     stp x10, x11, [sp, #32]
     str x12, [sp, #48]
-    bl _val_clear_error
+    bl _core_val_clear_error
     bl Ls_block
     cbnz x0, 99f                    // the finally block's own outcome wins
     ldp x9, x10, [sp]

@@ -3,12 +3,12 @@
 #  expression subset as it reads it (no AST). Contract: framework/View/ENGINE.md
 #  x86-64 port of Expression.arm64.s (same structure, labels and messages).
 #
-#    (t,a,b) _expr_eval(ptr, len)        one expression, trailing input = error
-#    void    _expr_exec(ptr, len)        @php: statements separated by ';'
-#    void    _expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
-#    (t,a,b) _closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
-#    (t,a,b) _exc_class_name(EXC*)               get_class() of an exception
-#                                        (_val_call: Support/Dispatch)
+#    (t,a,b) _lang_expr_eval(ptr, len)        one expression, trailing input = error
+#    void    _lang_expr_exec(ptr, len)        @php: statements separated by ';'
+#    void    _lang_expr_assign(lv_ptr, lv_len, t,a,b)   store through an lvalue
+#    (t,a,b) _lang_closure_call(CLOSURE*, argv, argc)   D5: run an arrow function
+#    (t,a,b) _lang_exc_class_name(EXC*)               get_class() of an exception
+#                                        (_core_val_call: Support/Dispatch)
 #
 #  Local conventions
 #    r15 = cursor, r14 = end of input (arm64: x27/x28). They are the parser's
@@ -43,8 +43,6 @@ l_x_eol:    .byte 10, 0
 l_x_scalar: .asciz "scalar"
 l_x_empty:  .byte 0
 l_x_error:  .asciz "Error"
-l_x_coll_lc: .asciz "illuminate\\support\\collection"
-l_x_coll_c:  .asciz "Collection"
 l_x_cnf1:   .asciz "Class \""
 l_x_cnf2:   .asciz "\" not found"
 l_xc_inf: .asciz "inf"
@@ -182,7 +180,7 @@ Lpk1_\@:
 
 .macro ERR msg
     LSTR rdi, "\msg"
-    call _val_set_error
+    call _core_val_set_error
 .endm
 
 .macro NULL3
@@ -280,8 +278,8 @@ Lom\@:
 #  Public entry points
 # ===========================================================================
 
-# (t,a,b) _expr_eval(ptr, len)
-FN _expr_eval
+# (t,a,b) _lang_expr_eval(ptr, len)
+FN _lang_expr_eval
     FULL
     mov r15, rdi
     lea r14, [rdi + rsi]
@@ -306,10 +304,10 @@ FN _expr_eval
 2:  NULL3
     FULLEPI
 
-# void _expr_exec(ptr, len)
+# void _lang_expr_exec(ptr, len)
 # D6: statements (if, loops, try, return ...) run by Ls_stmt; a `return` or a
 # stray break/continue ends the block.
-FN _expr_exec
+FN _lang_expr_exec
     FULL
     mov r15, rdi
     lea r14, [rdi + rsi]
@@ -325,8 +323,8 @@ FN _expr_exec
 9:  mov qword ptr fs:[T_expr_skip], rbx
     FULLEPI
 
-# void _expr_assign(lv_ptr, lv_len, t, a, b)
-FN _expr_assign
+# void _lang_expr_assign(lv_ptr, lv_len, t, a, b)
+FN _lang_expr_assign
     FULL
     mov rbx, qword ptr fs:[T_expr_skip]
     SKIP_OFF
@@ -545,7 +543,7 @@ Lx_put:
 # (t,a,b) Lx_readvar(name_ptr, name_len)
 Lx_readvar:
     push rbp
-    call _var_find
+    call _lang_var_find
     test rax, rax
     jz 1f
     mov rdx, qword ptr [rax + 8]
@@ -592,13 +590,13 @@ Lx_xor:
     mov qword ptr [rbp + X23], rdx
     mov qword ptr [rbp + X24], rcx
     ARG3
-    call _val_truthy
+    call _core_val_truthy
     BOOLNZ al, eax
     mov qword ptr [rbp + X25], rax
     mov rdi, qword ptr [rbp + X22]
     mov rsi, qword ptr [rbp + X23]
     mov rdx, qword ptr [rbp + X24]
-    call _val_truthy
+    call _core_val_truthy
     BOOLNZ al, eax
     xor rax, qword ptr [rbp + X25]
     mov r12, rax
@@ -636,7 +634,7 @@ Lx_tern:
     je 5f
     IF_SKIP 4f
     ARG3
-    call _val_truthy
+    call _core_val_truthy
     test rax, rax
     jz 3f
     call Lx_or                      # taken: middle
@@ -663,7 +661,7 @@ Lx_tern:
 5:  inc r15
     IF_SKIP 7f
     ARG3
-    call _val_truthy
+    call _core_val_truthy
     test rax, rax
     jz 51f
     SKIP_ON
@@ -761,13 +759,13 @@ Lx_sc:
     jz 9f
     IF_SKIP 5f
     ARG3
-    call _val_truthy
+    call _core_val_truthy
     BOOLNZ al, eax
     cmp rax, qword ptr [rbp + X24]  # true for or / false for and decides
     je 4f
     call qword ptr [rbp + X23]
     RES2ARG
-    call _val_truthy
+    call _core_val_truthy
     BOOLNZ al, eax
     mov r12, rax
     mov ebx, V_BOOL
@@ -844,7 +842,7 @@ Lu_not:
     call Lx_unary
     IF_SKIP Lu_null
     RES2ARG
-    call _val_truthy
+    call _core_val_truthy
     BOOLZ dl, edx
     mov eax, V_BOOL
     xor ecx, ecx
@@ -857,7 +855,7 @@ Lu_neg:
     mov ecx, V_INT                  # PHP compiles -x as x * -1
     mov r8, -1
     xor r9d, r9d
-    call _val_mul
+    call _core_val_mul
     jmp Lu_out
 Lu_pos:
     inc r15
@@ -867,7 +865,7 @@ Lu_pos:
     mov ecx, V_INT                  # and +x as x * 1
     mov r8d, 1
     xor r9d, r9d
-    call _val_mul
+    call _core_val_mul
     jmp Lu_out
 Lu_at:
     inc r15
@@ -929,28 +927,28 @@ Lu_cast:
     RES2ARG
     cmp qword ptr [rbp + X22], 1
     jne 6f
-    call _val_to_int
+    call _core_val_to_int
     mov rdx, rax
     mov eax, V_INT
     xor ecx, ecx
     jmp Lu_out
 6:  cmp qword ptr [rbp + X22], 6
     jne 1f
-    call _val_to_float
+    call _core_val_to_float
     mov rdx, rax
     mov eax, V_FLOAT
     xor ecx, ecx
     jmp Lu_out
 1:  cmp qword ptr [rbp + X22], 2
     jne 2f
-    call _val_to_str
+    call _core_val_to_str
     mov rcx, rdx
     mov rdx, rax
     mov eax, V_STR
     jmp Lu_out
 2:  cmp qword ptr [rbp + X22], 3
     jne 3f
-    call _val_truthy
+    call _core_val_truthy
     BOOLNZ dl, edx
     mov eax, V_BOOL
     xor ecx, ecx
@@ -989,7 +987,7 @@ Lx_pow:
     IF_SKIP 2f
     RES2B
     ARG3
-    call _val_pow
+    call _core_val_pow
     SAVE3
     jmp 9f
 2:  CLR3
@@ -1045,7 +1043,7 @@ Lx_post:
     mov r8, qword ptr [rbp + X25]
     mov r9, qword ptr [rbp + X26]
     ARG3
-    call _val_index
+    call _core_val_index
     SAVE3
     jmp 1b
 21: CLR3
@@ -1077,7 +1075,7 @@ Lx_post:
     ARG3
     mov rcx, qword ptr [rbp + X24]
     mov r8, qword ptr [rbp + X25]
-    call _val_prop
+    call _core_val_prop
     SAVE3
     jmp 1b
 8:  ERR "syntax error, expected a property name"
@@ -1220,29 +1218,29 @@ Lv_assign:
     mov r9, r13
     cmp qword ptr [rbp + X23], 2
     jne 1f
-    call _val_add
+    call _core_val_add
     jmp 7f
 1:  cmp qword ptr [rbp + X23], 3
     jne 2f
-    call _val_sub
+    call _core_val_sub
     jmp 7f
 2:  cmp qword ptr [rbp + X23], 4
     jne 3f
-    call _val_mul
+    call _core_val_mul
     jmp 7f
 3:  cmp qword ptr [rbp + X23], 5
     jne 4f
-    call _val_div
+    call _core_val_div
     jmp 7f
 4:  cmp qword ptr [rbp + X23], 6
     jne 5f
-    call _val_concat
+    call _core_val_concat
     jmp 7f
 5:  cmp qword ptr [rbp + X23], 7
     jne 6f
-    call _val_mod
+    call _core_val_mod
     jmp 7f
-6:  call _val_pow
+6:  call _core_val_pow
 7:  SAVE3
 Lv_store:
     IF_ERR Lv_null
@@ -1371,7 +1369,7 @@ Lx_incdec:
     mov r13, rdx
     mov rdi, rsi
     mov rsi, r13
-    call _val_is_numeric
+    call _core_val_is_numeric
     test rax, rax
     jz 6f
     mov rdi, rbx
@@ -1382,9 +1380,9 @@ Lx_incdec:
     xor r9d, r9d
     cmp qword ptr [rbp + X23], 10
     jne 51f
-    call _val_add
+    call _core_val_add
     EPI
-51: call _val_sub
+51: call _core_val_sub
     EPI
 6:  ERR "Unsupported: string increment/decrement"
     jmp 8f
@@ -1536,11 +1534,11 @@ Lx_store_lv:
     mov qword ptr [rbp + X23], rdx
     mov rdi, rax
     mov rsi, rdx
-    call _var_find
+    call _lang_var_find
     mov qword ptr [rbp + X24], rax  # visible binding (maybe a parent frame's)
     mov rdi, qword ptr [rbp + X22]
     mov rsi, qword ptr [rbp + X23]
-    call _var_slot
+    call _lang_var_slot
     mov qword ptr [rbp + X25], rax  # binding in the current frame
     test rax, rax
     jz Ls_full
@@ -1587,7 +1585,7 @@ Ls_loop:
     mov esi, V_STR
     mov rdx, qword ptr [rbp + X22]
     mov rcx, qword ptr [rbp + X23]
-    call _arr_slot
+    call _core_arr_slot
     mov qword ptr [rbp + X25], rax
     jmp Ls_loop
 Ls_index:
@@ -1602,7 +1600,7 @@ Ls_index:
     test rax, rax
     jz Ls_out
     mov rdi, rax
-    call _arr_push
+    call _core_arr_push
     mov qword ptr [rbp + X25], rax
     jmp Ls_loop
 2:  call Lx_or
@@ -1624,7 +1622,7 @@ Ls_index:
     mov rsi, qword ptr [rbp + X22]
     mov rdx, qword ptr [rbp + X23]
     mov rcx, qword ptr [rbp + X24]
-    call _arr_slot
+    call _core_arr_slot
     mov qword ptr [rbp + X25], rax
     jmp Ls_loop
 Ls_final:
@@ -1702,7 +1700,7 @@ Lx_list_lv:
     mov rsi, qword ptr [rsp]
     mov rdx, qword ptr [rsp + 8]
     mov rcx, qword ptr [rsp + 16]
-    call _arr_find
+    call _core_arr_find
     mov edx, V_NULL
     xor ecx, ecx
     xor r8d, r8d
@@ -1742,7 +1740,7 @@ Lx_vivify:
     test qword ptr [r9 + ARR_FLAGS], 1
     jnz 6f
     mov rdi, rbx
-    call _arr_cow
+    call _core_arr_cow
     jmp 9f
 2:  cmp r8, V_NULL
     jle 3f
@@ -1751,7 +1749,7 @@ Lx_vivify:
     cmp qword ptr [rbx + 8], 0
     jne 7f
 3:  mov edi, 4
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz 9f
     mov qword ptr [rbx], V_ARRAY
@@ -1935,7 +1933,7 @@ Lx_num:
 60: mov rdi, r15                    # strtod on the digits without '_'
     sub rdi, r13
     inc rdi
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 8f
     mov r9, rax
@@ -1952,7 +1950,7 @@ Lx_num:
 62: mov rdi, rax
     mov rsi, r9
     sub rsi, rax
-    call _flt_strtod
+    call _math_flt_strtod
     mov rdx, rax
     mov eax, V_FLOAT
     xor ecx, ecx
@@ -2009,7 +2007,7 @@ Lx_sq:
     mov rcx, r12
     EPI
 4:  mov rdi, r12
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 7f
     mov r8, rax                     # base
@@ -2064,7 +2062,7 @@ Lda0_\@:
     mov edi, V_STR
     mov rsi, r13
     mov rdx, qword ptr [rbp + X22]
-    call _val_concat
+    call _core_val_concat
     mov r13, rdx
     mov qword ptr [rbp + X22], rcx
 Lda1_\@:
@@ -2115,7 +2113,7 @@ Lx_dq:
     mov rdi, r12
     sub rdi, rbx
     inc rdi
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz Ldq_oom
     mov rbx, rax
@@ -2145,7 +2143,7 @@ Ldq_brace:
     inc r15
     call Lx_or
     RES2ARG
-    call _val_to_str
+    call _core_val_to_str
     mov qword ptr [rbp + X25], rax
     mov qword ptr [rbp + X26], rdx
     mov edi, 125                    # }
@@ -2163,7 +2161,7 @@ Ldq_dollar:
     DQ_FLUSH
     call Lx_dq_var
     RES2ARG
-    call _val_to_str
+    call _core_val_to_str
     DQ_APPEND
     jmp Ldq_loop
 # escapes: r9d = char after '\', r10d = byte/codepoint being built,
@@ -2380,7 +2378,7 @@ Lx_dq_var:
     mov rcx, rax
     mov r8, rdx
     ARG3
-    call _val_prop
+    call _core_val_prop
     SAVE3
     jmp 9f
 2:  inc r15
@@ -2435,7 +2433,7 @@ Lx_dq_var:
     mov r8, qword ptr [rbp + X23]
     mov r9, qword ptr [rbp + X24]
     ARG3
-    call _val_index
+    call _core_val_index
     SAVE3
     jmp 9f
 8:  ERR "syntax error in string interpolation"
@@ -2452,7 +2450,7 @@ Lx_arrlit:
     xor r12d, r12d
     IF_SKIP 1f
     mov edi, 4
-    call _arr_new
+    call _core_arr_new
     mov r12, rax
 1:  call Lx_ws
     PEEK r8d, 0
@@ -2483,7 +2481,7 @@ Lx_arrlit:
     mov rsi, r13
     mov rdx, qword ptr [rbp + X22]
     mov rcx, qword ptr [rbp + X23]
-    call _arr_slot
+    call _core_arr_slot
     mov rdi, rax
     mov rsi, qword ptr [rbp + X24]
     mov rdx, qword ptr [rbp + X25]
@@ -2493,7 +2491,7 @@ Lx_arrlit:
 4:  test r12, r12
     jz 5f
     mov rdi, r12
-    call _arr_push
+    call _core_arr_push
     mov rdi, rax
     mov rsi, r13
     mov rdx, qword ptr [rbp + X22]
@@ -2719,7 +2717,7 @@ Lx_empty:
     call Lx_expect
     IF_SKIP 9f
     ARG3
-    call _val_truthy
+    call _core_val_truthy
     BOOLZ dl, edx
     mov eax, V_BOOL
     xor ecx, ecx
@@ -2805,7 +2803,7 @@ Lx_fcall:
     mov rsi, r12
     mov rdx, rsp
     mov rcx, r13
-    call _call_function
+    call _core_call_function
     jmp 10f
 9:  NULL3
 10: EPI
@@ -2831,7 +2829,7 @@ Lx_mcall:
     mov rdx, r12
     lea rcx, [rsp + 32]
     mov r8, r13
-    call _call_method
+    call _core_call_method
     jmp 10f
 9:  NULL3
 10: EPI
@@ -2855,14 +2853,14 @@ Lx_vcall:
     mov rdx, qword ptr [rsp + 16]
     lea rcx, [rsp + 32]
     mov r8, r13
-    call _val_call
+    call _core_val_call
     jmp 10f
 9:  NULL3
 10: EPI
 
-# cstr _exc_class_name(EXC*) — leaf: an exception's class (get_class(),
+# cstr _lang_exc_class_name(EXC*) — leaf: an exception's class (get_class(),
 # the OBJ_EXCEPTION class record's CLS_NAMEOF; Lang/registry.s)
-FN _exc_class_name
+FN _lang_exc_class_name
     mov rax, qword ptr [rdi + EX_CLASS]
     ret
 
@@ -3022,7 +3020,7 @@ Lx_arrow:
     # --- the closure record ---
     imul rdi, rbx, CLP_SIZE
     add rdi, CL_SIZE
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 82f
     mov qword ptr [rbp + X23], rax
@@ -3099,14 +3097,14 @@ Lx_arrow:
     mov rdi, qword ptr [r10 + CLP_NAME]
     mov rsi, r12
     mov rdx, r13
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jnz 72b
 751: inc qword ptr [rbp + X22]
     jmp 75b
 76: mov rdi, r12
     mov rsi, r13
-    call _var_find
+    call _lang_var_find
     test rax, rax
     jz 72b
     cmp qword ptr [rax], V_UNDEF
@@ -3117,14 +3115,14 @@ Lx_arrow:
     test rdi, rdi
     jnz 77f
     mov edi, 4
-    call _arr_new
+    call _core_arr_new
     mov rcx, qword ptr [rbp + X23]
     mov qword ptr [rcx + CL_CAPS], rax
     mov rdi, rax
 77: mov esi, V_STR
     mov rdx, r12
     mov rcx, r13
-    call _arr_slot
+    call _core_arr_slot
     mov rdi, rax
     mov r9, qword ptr [rbp + X22]
     mov rsi, qword ptr [r9]
@@ -3144,12 +3142,12 @@ Lx_arrow:
 90: NULL3
 99: EPI
 
-# (t,a,b) _closure_call(CLOSURE*, argv, argc) — a frame that sees only the
+# (t,a,b) _lang_closure_call(CLOSURE*, argv, argc) — a frame that sees only the
 # captured variables and the parameters (plus View::share()d data), the
 # body evaluated in it
 #   rbx closure, r12 argv, r13 argc, r14/r15 loop state;
 #   locals: [rsp] / [rsp+8] the saved frame, [rsp+16..40] a value
-FN _closure_call
+FN _lang_closure_call
     ENTER 48
     mov rbx, rdi
     mov r12, rsi
@@ -3160,9 +3158,9 @@ FN _closure_call
     mov rsi, qword ptr [rbx + CL_BLEN]
     mov rdx, r12
     mov rcx, r13
-    call _call_function
+    call _core_call_function
     LEAVE
-0:  call _view_frame_push_isolated
+0:  call _lang_view_frame_push_isolated
     mov qword ptr [rsp], rax
     mov qword ptr [rsp + 8], rdx
     mov r14, qword ptr [rbx + CL_CAPS]  # captured variables
@@ -3179,11 +3177,11 @@ FN _closure_call
     mov rdi, qword ptr [r14 + ENT_KEY + 8]
     mov rsi, qword ptr [r14 + ENT_KEY + 16]
     mov rdx, qword ptr [r14 + ENT_VAL + 8]
-    call _var_bind_ref
+    call _lang_var_bind_ref
     jmp 2f
 11: mov rdi, qword ptr [r14 + ENT_KEY + 8]
     mov rsi, qword ptr [r14 + ENT_KEY + 16]
-    call _var_slot
+    call _lang_var_slot
     mov rdi, rax
     mov rsi, qword ptr [r14 + ENT_VAL]
     mov rdx, qword ptr [r14 + ENT_VAL + 8]
@@ -3203,7 +3201,7 @@ FN _closure_call
     jae 5f
     mov rdi, qword ptr [r15 + CLP_NAME] # the argument
     mov rsi, qword ptr [r15 + CLP_NLEN]
-    call _var_slot
+    call _lang_var_slot
     mov rdi, rax
     imul r8, r14, SLOT_SIZE
     add r8, r12
@@ -3216,13 +3214,13 @@ FN _closure_call
     test rdi, rdi
     jz 8f
     mov rsi, qword ptr [r15 + CLP_DLEN]
-    call _expr_eval
+    call _lang_expr_eval
     mov qword ptr [rsp + 16], rax
     mov qword ptr [rsp + 24], rdx
     mov qword ptr [rsp + 32], rcx
     mov rdi, qword ptr [r15 + CLP_NAME]
     mov rsi, qword ptr [r15 + CLP_NLEN]
-    call _var_slot
+    call _lang_var_slot
     mov rdi, rax
     mov rsi, qword ptr [rsp + 16]
     mov rdx, qword ptr [rsp + 24]
@@ -3231,12 +3229,12 @@ FN _closure_call
 6:  inc r14
     jmp 4b
 60: xor edi, edi
-    call _arr_new
+    call _core_arr_new
     mov qword ptr [rsp + 16], rax
 61: cmp r14, r13
     jae 62f
     mov rdi, qword ptr [rsp + 16]
-    call _arr_push
+    call _core_arr_push
     mov rdi, rax
     imul r8, r14, SLOT_SIZE
     add r8, r12
@@ -3248,7 +3246,7 @@ FN _closure_call
     jmp 61b
 62: mov rdi, qword ptr [r15 + CLP_NAME]
     mov rsi, qword ptr [r15 + CLP_NLEN]
-    call _var_slot
+    call _lang_var_slot
     mov rdi, rax
     mov esi, V_ARRAY
     mov rdx, qword ptr [rsp + 16]
@@ -3258,7 +3256,7 @@ FN _closure_call
     mov rsi, qword ptr [rbx + CL_BLEN]
     cmp qword ptr [rbx + CL_KIND], 0    # D6: a { body } runs as statements
     jne 71f
-    call _expr_eval
+    call _lang_expr_eval
     jmp 72f
 71: call Ls_run_body
 72: mov qword ptr [rsp + 16], rax
@@ -3267,13 +3265,13 @@ FN _closure_call
     jmp 9f
 8:  LSTR rdi, "ArgumentCountError"  # PHP adds "passed in <file> on line <n>"
     LSTR rsi, "Too few arguments to function {closure}()"
-    call _val_throw
+    call _core_val_throw
     mov qword ptr [rsp + 16], V_NULL
     mov qword ptr [rsp + 24], 0
     mov qword ptr [rsp + 32], 0
 9:  mov rdi, qword ptr [rsp]
     mov rsi, qword ptr [rsp + 8]
-    call _view_frame_pop_isolated
+    call _lang_view_frame_pop_isolated
     mov rax, qword ptr [rsp + 16]
     mov rdx, qword ptr [rsp + 24]
     mov rcx, qword ptr [rsp + 32]
@@ -3291,7 +3289,7 @@ Lx_to_array:
     mov rdx, rsi
     EPI
 1:  mov rdi, rsi
-    call _arr_clone
+    call _core_arr_clone
     and qword ptr [rax + ARR_FLAGS], -2
     mov rdx, rax
     jmp 8f
@@ -3299,12 +3297,12 @@ Lx_to_array:
     mov r12, rsi
     mov r13, rdx
     mov edi, 1
-    call _arr_new
+    call _core_arr_new
     mov qword ptr [rbp + X22], rax
     cmp rbx, V_NULL
     jle 7f
     mov rdi, rax
-    call _arr_push
+    call _core_arr_push
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
@@ -3327,13 +3325,13 @@ Lx_to_object:
     mov rdx, rsi
     EPI
 1:  mov rdi, rsi
-    call _arr_clone
+    call _core_arr_clone
     jmp 6f
 2:  mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
     mov edi, 1
-    call _arr_new
+    call _core_arr_new
     mov qword ptr [rbp + X22], rax
     cmp rbx, V_NULL
     jle 5f
@@ -3341,7 +3339,7 @@ Lx_to_object:
     mov esi, V_STR
     lea rdx, [rip + l_x_scalar]
     mov ecx, 6
-    call _arr_slot
+    call _core_arr_slot
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
@@ -3453,34 +3451,34 @@ Lm_mul:
 9:  pop rbp
     ret
 
-Lo_add:    jmp _val_add
-Lo_sub:    jmp _val_sub
-Lo_mul:    jmp _val_mul
-Lo_div:    jmp _val_div
-Lo_mod:    jmp _val_mod
-Lo_concat: jmp _val_concat
+Lo_add:    jmp _core_val_add
+Lo_sub:    jmp _core_val_sub
+Lo_mul:    jmp _core_val_mul
+Lo_div:    jmp _core_val_div
+Lo_mod:    jmp _core_val_mod
+Lo_concat: jmp _core_val_concat
 
 Lo_eq:
     push rbp
-    call _val_loose_eq
+    call _core_val_loose_eq
     jmp Lo_bool
 Lo_ne:
     push rbp
-    call _val_loose_eq
+    call _core_val_loose_eq
     BOOLZ al, eax
     jmp Lo_bool
 Lo_id:
     push rbp
-    call _val_strict_eq
+    call _core_val_strict_eq
     jmp Lo_bool
 Lo_nid:
     push rbp
-    call _val_strict_eq
+    call _core_val_strict_eq
     BOOLZ al, eax
     jmp Lo_bool
 Lo_cmp:
     push rbp
-    call _val_compare
+    call _core_val_compare
     movsxd rdx, eax
     mov eax, V_INT
     xor ecx, ecx
@@ -3494,14 +3492,14 @@ Lo_swap:
     ret
 Lo_lt:
     push rbp
-    call _val_compare
+    call _core_val_compare
     cmp eax, 0
     setl al
     movzx eax, al
     jmp Lo_bool
 Lo_le:
     push rbp
-    call _val_compare
+    call _core_val_compare
     cmp eax, 0
     setle al
     movzx eax, al
@@ -3509,7 +3507,7 @@ Lo_le:
 Lo_gt:                              # a > b is b < a (PHP swaps the operands)
     push rbp
     call Lo_swap
-    call _val_compare
+    call _core_val_compare
     cmp eax, 0
     setl al
     movzx eax, al
@@ -3517,7 +3515,7 @@ Lo_gt:                              # a > b is b < a (PHP swaps the operands)
 Lo_ge:
     push rbp
     call Lo_swap
-    call _val_compare
+    call _core_val_compare
     cmp eax, 0
     setle al
     movzx eax, al
@@ -3541,7 +3539,7 @@ Lo_bool:
 # a { body }. Parameters as Lx_params, then `use ($a, &$b)`, an optional
 # return type, and the body (kept as source; its end found lexically).
 # use ($a) copies the value now (as PHP); use (&$b) turns the binding into
-# a reference whose cell the closure shares (_var_make_ref).
+# a reference whose cell the closure shares (_lang_var_make_ref).
 #   rbx parameters  r12 body start  r13 body length (later: a CL_CAPS slot)
 #   X22 use count  X23 by-ref flag, then the record  X24 use index
 #   X25 staged use entry  X26 the caller's skip flag
@@ -3634,7 +3632,7 @@ Lx_closure:
     IF_ERR 90f
     imul rdi, rbx, CLP_SIZE         # --- the closure record ---
     add rdi, CL_SIZE
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 82f
     mov qword ptr [rbp + X23], rax
@@ -3665,7 +3663,7 @@ Lx_closure:
     test rdi, rdi
     jnz 72f
     mov edi, 4
-    call _arr_new
+    call _core_arr_new
     mov rcx, qword ptr [rbp + X23]
     mov qword ptr [rcx + CL_CAPS], rax
     mov rdi, rax
@@ -3673,14 +3671,14 @@ Lx_closure:
     mov esi, V_STR
     mov rdx, qword ptr [r9]
     mov rcx, qword ptr [r9 + 8]
-    call _arr_slot
+    call _core_arr_slot
     mov r13, rax                    # its slot in CL_CAPS
     mov r9, qword ptr [rbp + X25]
     cmp qword ptr [r9 + 16], 0
     je 73f
     mov rdi, qword ptr [r9]         # by reference
     mov rsi, qword ptr [r9 + 8]
-    call _var_make_ref
+    call _lang_var_make_ref
     mov qword ptr [r13], V_REF
     mov qword ptr [r13 + 8], rax
     mov qword ptr [r13 + 16], 0
@@ -3712,7 +3710,7 @@ Lx_named_closure:
     mov rbx, rdi
     mov r12, rsi
     mov edi, CL_SIZE
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 9f
     mov qword ptr [rax + CL_BODY], rbx
@@ -3772,12 +3770,12 @@ Lx_throw:
     mov rbx, rcx
     mov rdi, qword ptr [rbx + EX_CLASS]
     mov rsi, qword ptr [rbx + EX_MSG]
-    call _val_throw
+    call _core_val_throw
     TSTG rbx, T_val_exc_obj
     jmp 9f
 8:  LA rdi, l_x_error
     LSTR rsi, "Can only throw objects"
-    call _val_throw
+    call _core_val_throw
 9:  NULL3
     EPI
 
@@ -3811,53 +3809,58 @@ Lx_new:
     IF_ERR 90f
     mov rdi, rbx
     mov rsi, r12
-    call _exc_find
+    call _lang_exc_find
     test rax, rax
     jz 3f
     mov rdi, qword ptr [rax + EXT_NAME]
     mov rsi, rsp
     mov rdx, r13
-    call _exc_new
+    call _lang_exc_new
     jmp 99f
 3:  IEQ_RBX "stdclass"
     test rax, rax
     jz 4f
     xor edi, edi
-    call _arr_new
+    call _core_arr_new
     or qword ptr [rax + ARR_FLAGS], ARRF_OBJECT
     mov rdx, rax
     mov eax, V_ARRAY
     xor ecx, ecx
     jmp 99f
-4:  mov rdi, rbx
+4:  REG_BOUNDS rcx, r11, arrclass  # an array class (ARRAY_CLASS): Collection
+46: cmp rcx, r11                    # (Lx_ieq leaves rcx and r11 alone)
+    jae 5f
+    mov rdi, rbx
     mov rsi, r12
-    LA rdx, l_x_coll_lc
+    mov rdx, qword ptr [rcx + AC_LCNAME]
     call Lx_ieq
     test rax, rax
-    jz 5f
-    mov rdi, rsp
+    jnz 47f
+    add rcx, AC_SIZE
+    jmp 46b
+47: mov rdi, rsp
     mov rsi, r13
-    call _coll_construct
+    call qword ptr [rcx + AC_NEW]
     jmp 99f
 5:  lea rdi, [r12 + 20]             # Error: Class "X" not found
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 90f
     mov qword ptr [rbp + X22], rax
     mov rdi, rax
     LA rsi, l_x_cnf1
-    call _buf_cstr
+    call _core_buf_cstr
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
-    call _mem_copy
+    call _core_mem_copy
     mov rdi, rax
     LA rsi, l_x_cnf2
-    call _buf_cstr
+    call _core_buf_cstr
     mov byte ptr [rax], 0
     LA rdi, l_x_error
     mov rsi, qword ptr [rbp + X22]
-    call _val_throw
+    call _core_val_throw
     jmp 90f
 80: ERR "syntax error, expected a class name"
 90: NULL3
@@ -3893,13 +3896,13 @@ Lx_ieqc:
 4:  xor eax, eax
     ret
 
-# entry _exc_find(name_ptr, name_len) — the class's row in _exc_classes
+# entry _lang_exc_find(name_ptr, name_len) — the class's row in _lang_exc_classes
 # (Lang/exceptions.s), or 0
-FN _exc_find
+FN _lang_exc_find
     PRO
     mov rbx, rdi
     mov r12, rsi
-    LA r13, _exc_classes
+    LA r13, _lang_exc_classes
 1:  mov rdx, qword ptr [r13 + EXT_NAME]
     test rdx, rdx
     jz 8f
@@ -3915,9 +3918,9 @@ FN _exc_find
 9:  mov rax, r13
     EPI
 
-# bool _exc_is_a(class_cstr, name_ptr, name_len) — is the class (0 = an
+# bool _lang_exc_is_a(class_cstr, name_ptr, name_len) — is the class (0 = an
 # engine error, taken as Error) the named class or one of its descendants?
-FN _exc_is_a
+FN _lang_exc_is_a
     PRO
     mov rbx, rdi
     mov r12, rsi
@@ -3932,10 +3935,10 @@ FN _exc_is_a
     test rax, rax
     jnz 9f
     mov rdi, rbx
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, rbx
-    call _exc_find
+    call _lang_exc_find
     test rax, rax
     jz 9f
     mov rbx, qword ptr [rax + EXT_PARENT]
@@ -3944,10 +3947,10 @@ FN _exc_is_a
     xor eax, eax
 9:  EPI
 
-# EXC* _exc_current() — the pending error as an exception object: the
+# EXC* _lang_exc_current() — the pending error as an exception object: the
 # thrown object itself when there is one, else a new one (class Error for
 # an engine error)
-FN _exc_current
+FN _lang_exc_current
     PRO
     TLDG rbx, T_val_exc
     TLDG r12, T_val_error
@@ -3967,14 +3970,14 @@ FN _exc_current
     jnz 3f
     LA r12, l_x_empty
 3:  mov edi, EX_SIZE
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 9f
     mov r13, rax
     mov qword ptr [r13 + EX_CLASS], rbx
     mov qword ptr [r13 + EX_MSG], r12
     mov rdi, r12
-    call _str_len
+    call _core_str_len
     mov qword ptr [r13 + EX_MLEN], rax
     mov qword ptr [r13 + EX_CODE], V_INT
     mov qword ptr [r13 + EX_CODE + 8], 0
@@ -3985,15 +3988,15 @@ FN _exc_current
     mov rax, r13
 9:  EPI
 
-# (t,a,b) _exc_new(class_cstr, argv, argc) — new <Exception>($message = "",
+# (t,a,b) _lang_exc_new(class_cstr, argv, argc) — new <Exception>($message = "",
 # $code = 0, $previous = null)
-FN _exc_new
+FN _lang_exc_new
     PRO
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
     mov edi, EX_SIZE
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jz 9f
     mov qword ptr [rbp + X22], rax
@@ -4005,10 +4008,10 @@ FN _exc_new
     mov rdi, qword ptr [r12]
     mov rsi, qword ptr [r12 + 8]
     mov rdx, qword ptr [r12 + 16]
-    call _val_to_str
+    call _core_val_to_str
     mov rdi, rax
     mov rsi, rdx
-    call _arena_dup
+    call _core_arena_dup
     test rax, rax
     jnz 1f
     LA rax, l_x_empty
@@ -4428,7 +4431,7 @@ Ls_cond:
     call Lx_expect
     IF_ERR 9f
     ARG3
-    call _val_truthy
+    call _core_val_truthy
     test rax, rax
     setne al
     movzx eax, al
@@ -4637,7 +4640,7 @@ Ls_for:
     cmp qword ptr [rbp + X23], 0    # no condition: true
     je 2f
     RES2ARG
-    call _val_truthy
+    call _core_val_truthy
     test rax, rax
     jz 90f
 2:  mov r15, r12
@@ -4852,7 +4855,7 @@ Ls_try:
     jnz 22f
     mov rsi, rax
     TLDG rdi, T_val_exc
-    call _exc_is_a
+    call _lang_exc_is_a
     mov r13, rax
 22: call Lx_ws
     PEEK r8d, 0
@@ -4878,14 +4881,14 @@ Ls_try:
     test r13, r13
     jz 3f
     mov r12d, 1                     # this catch handles it
-    call _exc_current
+    call _lang_exc_current
     mov qword ptr [rbp + X24], rax
-    call _val_clear_error
+    call _core_val_clear_error
     cmp qword ptr [rbp + X22], 0
     je 25f
     mov rdi, qword ptr [rbp + X22]
     mov rsi, qword ptr [rbp + X23]
-    call _var_slot
+    call _lang_var_slot
     mov rdi, rax
     mov esi, V_OBJECT
     mov edx, OBJ_EXCEPTION
@@ -4919,7 +4922,7 @@ Ls_try:
     mov qword ptr [rsp + 40], rax
     mov rax, qword ptr [r9 + 16]
     mov qword ptr [rsp + 48], rax
-    call _val_clear_error
+    call _core_val_clear_error
     call Ls_block
     test rax, rax
     jnz 99f                         # the finally block's own outcome wins

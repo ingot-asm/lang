@@ -3,20 +3,20 @@
 //  (moved from View/Blade in phase R: Lang below View). Per thread, in TLS
 //  (T_view_vars, VAR_* in view.inc); View/Blade's _view_reset empties it.
 //
-//    slot  _var_find(name_ptr, name_len)        newest visible binding, or 0
-//    slot  _var_slot(name_ptr, name_len)        the current frame's, created
-//    cell  _var_make_ref(name_ptr, name_len)    D6: use (&$x)
-//    void  _var_bind_ref(name_ptr, name_len, cell)
-//    saved _view_frame_push() / _view_frame_pop(saved)
-//    (saved, saved_iso) _view_frame_push_isolated() / _view_frame_pop_isolated(…)
-//    void  _view_share_mark()                   View::share(): visible everywhere
+//    slot  _lang_var_find(name_ptr, name_len)        newest visible binding, or 0
+//    slot  _lang_var_slot(name_ptr, name_len)        the current frame's, created
+//    cell  _lang_var_make_ref(name_ptr, name_len)    D6: use (&$x)
+//    void  _lang_var_bind_ref(name_ptr, name_len, cell)
+//    saved _lang_view_frame_push() / _lang_view_frame_pop(saved)
+//    (saved, saved_iso) _lang_view_frame_push_isolated() / _lang_view_frame_pop_isolated(…)
+//    void  _lang_view_share_mark()                   View::share(): visible everywhere
 // ============================================================================
 .include "ingot.inc"
 
 SECTION_TEXT
-// slot _var_find(name_ptr, name_len) — newest binding of the name, or 0.
+// slot _lang_var_find(name_ptr, name_len) — newest binding of the name, or 0.
 // Below an isolated frame (@each, components) only shared variables show.
-FN _var_find
+FN _lang_var_find
     ENTER
     mov x19, x0
     mov x20, x1
@@ -41,7 +41,7 @@ FN _var_find
     ldr x0, [x23, #VAR_NAME]
     mov x1, x19
     mov x2, x20
-    bl _mem_eq
+    bl _core_mem_eq
     cbz x0, 1b
     add x0, x23, #VAR_SLOT
     ldr x9, [x0]                    // D6: bound by reference → its cell
@@ -52,10 +52,10 @@ FN _var_find
 8:  mov x0, #0
     LEAVE
 
-// slot _var_slot(name_ptr, name_len) — the binding in the current frame,
+// slot _lang_var_slot(name_ptr, name_len) — the binding in the current frame,
 // created if absent. A new binding starts as a copy of the same name from an
 // outer frame (PHP passes an include its parent's variables by value), else null.
-FN _var_slot
+FN _lang_var_slot
     ENTER
     mov x19, x0
     mov x20, x1
@@ -73,7 +73,7 @@ FN _var_slot
     ldr x0, [x23, #VAR_NAME]
     mov x1, x19
     mov x2, x20
-    bl _mem_eq
+    bl _core_mem_eq
     cbz x0, 1b
     add x0, x23, #VAR_SLOT
     ldr x9, [x0]                    // D6: bound by reference → its cell
@@ -83,7 +83,7 @@ FN _var_slot
 4:  LEAVE
 5:  mov x0, x19                     // outer binding to copy from?
     mov x1, x20
-    bl _var_find
+    bl _lang_var_find
     mov x25, x0
     TLDG x21, T_view_var_count
     cmp x21, #MAX_VARS
@@ -130,7 +130,7 @@ var_raw:
     ldr x0, [x23, #VAR_NAME]
     mov x1, x19
     mov x2, x20
-    bl _mem_eq
+    bl _core_mem_eq
     cbz x0, 1b
     mov x0, x23
     LEAVE
@@ -138,7 +138,7 @@ var_raw:
     LEAVE
 
 // VAR* var_raw_make(name_ptr, name_len) — var_raw, the binding created by
-// _var_slot first when absent; 0 when the scope stack is full
+// _lang_var_slot first when absent; 0 when the scope stack is full
 var_raw_make:
     ENTER
     mov x19, x0
@@ -147,16 +147,16 @@ var_raw_make:
     cbnz x0, 9f
     mov x0, x19
     mov x1, x20
-    bl _var_slot
+    bl _lang_var_slot
     mov x0, x19
     mov x1, x20
     bl var_raw
 9:  LEAVE
 
-// cell _var_make_ref(name_ptr, name_len) — D6, `use (&$x)`: the current
+// cell _lang_var_make_ref(name_ptr, name_len) — D6, `use (&$x)`: the current
 // frame's binding of the name becomes a reference (created as null when
 // absent); returns its cell, which the closure binds to the same name
-FN _var_make_ref
+FN _lang_var_make_ref
     ENTER
     bl var_raw_make
     cbz x0, 8f
@@ -167,7 +167,7 @@ FN _var_make_ref
     ldr x0, [x19, #SLOT_A]
     LEAVE
 1:  mov x0, #SLOT_SIZE
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbz x0, 8f
     ldp x9, x10, [x19]
     ldr x11, [x19, #16]
@@ -186,9 +186,9 @@ FN _var_make_ref
 8:  TLA x0, T_var_overflow          // no room: a throwaway cell
     LEAVE
 
-// void _var_bind_ref(name_ptr, name_len, cell) — D6: bind the name in the
+// void _lang_var_bind_ref(name_ptr, name_len, cell) — D6: bind the name in the
 // current frame to a reference cell
-FN _var_bind_ref
+FN _lang_var_bind_ref
     ENTER
     mov x21, x2
     bl var_raw_make
@@ -198,23 +198,23 @@ FN _var_bind_ref
     str xzr, [x0, #VAR_SLOT + 16]
 9:  LEAVE
 
-// saved _view_frame_push() — open a frame (include, component)
-FN _view_frame_push
+// saved _lang_view_frame_push() — open a frame (include, component)
+FN _lang_view_frame_push
     TLDG x0, T_view_frame_base
     TLDG x9, T_view_var_count
     TSTG x9, T_view_frame_base, x10
     ret
 
-// void _view_frame_pop(saved) — drop the frame's variables
-FN _view_frame_pop
+// void _lang_view_frame_pop(saved) — drop the frame's variables
+FN _lang_view_frame_pop
     TLDG x9, T_view_frame_base
     TSTG x9, T_view_var_count, x10
     TSTG x0, T_view_frame_base, x10
     ret
 
-// (saved, saved_iso) _view_frame_push_isolated() — a frame that sees only
+// (saved, saved_iso) _lang_view_frame_push_isolated() — a frame that sees only
 // the shared variables of the frames below (@each items, components)
-FN _view_frame_push_isolated
+FN _lang_view_frame_push_isolated
     TLDG x0, T_view_frame_base
     TLDG x1, T_view_iso_base
     TLDG x9, T_view_var_count
@@ -222,17 +222,17 @@ FN _view_frame_push_isolated
     TSTG x9, T_view_iso_base, x10
     ret
 
-// void _view_frame_pop_isolated(saved, saved_iso)
-FN _view_frame_pop_isolated
+// void _lang_view_frame_pop_isolated(saved, saved_iso)
+FN _lang_view_frame_pop_isolated
     TLDG x9, T_view_frame_base
     TSTG x9, T_view_var_count, x10
     TSTG x0, T_view_frame_base, x10
     TSTG x1, T_view_iso_base, x10
     ret
 
-// void _view_share_mark() — the variables bound so far are View::share()d:
+// void _lang_view_share_mark() — the variables bound so far are View::share()d:
 // isolated frames still see them. Call after binding the shared data.
-FN _view_share_mark
+FN _lang_view_share_mark
     TLDG x9, T_view_var_count
     TSTG x9, T_view_shared_count, x10
     ret

@@ -47,8 +47,8 @@ l_exc_35: .asciz "Illuminate\\Support\\MultipleItemsFoundException"
 
     SECTION_CONST
     .p2align 3
-    .globl _exc_classes
-_exc_classes:
+    .globl _lang_exc_classes
+_lang_exc_classes:
     .quad l_exc_0, 0
     .quad l_exc_1, l_exc_0
     .quad l_exc_2, l_exc_0

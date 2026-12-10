@@ -149,11 +149,11 @@ hs_es:     .ascii "es"
 SECTION_TEXT
 Lh_err_args:
     LSTR rdi, "Invalid arguments"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 Lh_oom:
     LSTR rdi, "Out of memory"
-    call _val_set_error
+    call _core_val_set_error
 Lh_null:
     xor eax, eax
     xor edx, edx
@@ -197,7 +197,6 @@ Lh_value:                           # rax, rdx, rcx already set
     LEAVE
 
 SECTION_CSTRING
-h_cls_coll:          .asciz "Illuminate\\Support\\Collection"
 
 
 # Str::plural word lists (a subset of doctrine/inflector)
@@ -295,7 +294,7 @@ _h_sarg:
     mov rdi, qword ptr [rax]
     mov rsi, qword ptr [rax + 8]
     mov rdx, qword ptr [rax + 16]
-    jmp _val_to_str
+    jmp _core_val_to_str
 1:  lea rax, [rip + h_empty]
     xor edx, edx
     ret
@@ -311,7 +310,7 @@ _h_iarg:
     mov rdi, qword ptr [rax]
     mov rsi, qword ptr [rax + 8]
     mov rdx, qword ptr [rax + 16]
-    jmp _val_to_int
+    jmp _core_val_to_int
 1:  mov rax, rcx
     ret
 
@@ -345,7 +344,7 @@ _h_num:
 4:  mov rdi, rsi
     mov rsi, rdx
     xor edx, edx
-    jmp _num_scan
+    jmp _math_num_scan
 
 # bits _h_as_dbl(type, value) — leaf; an _h_num result as a double
 _h_as_dbl:
@@ -374,11 +373,11 @@ _h_exact:
 # ptr _h_alloc(n) — arena memory; 0 (and the error set) when exhausted
 _h_alloc:
     sub rsp, 8
-    call _arena_alloc
+    call _core_arena_alloc
     test rax, rax
     jnz 1f
     LSTR rdi, "Out of memory"
-    call _val_set_error
+    call _core_val_set_error
     xor eax, eax
 1:  add rsp, 8
     ret
@@ -402,7 +401,7 @@ _h_push_value:
     mov rbx, rsi
     mov r12, rdx
     mov r13, rcx
-    call _arr_push
+    call _core_arr_push
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
@@ -419,12 +418,12 @@ _h_push_entry:
     jne 1f
     test rdx, rdx
     jnz 1f
-    call _arr_push
+    call _core_arr_push
     jmp 2f
 1:  mov rsi, qword ptr [rbx + ENT_KEY]
     mov rdx, qword ptr [rbx + ENT_KEY + 8]
     mov rcx, qword ptr [rbx + ENT_KEY + 16]
-    call _arr_slot
+    call _core_arr_slot
 2:  mov rdi, rax
     mov rsi, qword ptr [rbx + ENT_VAL]
     mov rdx, qword ptr [rbx + ENT_VAL + 8]
@@ -472,7 +471,7 @@ _h_ucfirst_copy:
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
-    call _mem_copy
+    call _core_mem_copy
     test r12, r12
     jz 1f
     movzx eax, byte ptr [r13]
@@ -497,11 +496,11 @@ _h_concat:
     mov rdi, rax
     mov rsi, rbx
     mov rdx, r12
-    call _mem_copy
+    call _core_mem_copy
     mov rdi, rax
     mov rsi, r13
     mov rdx, r14
-    call _mem_copy
+    call _core_mem_copy
     mov rax, r15
     lea rdx, [r12 + r14]
 9:  LEAVE
@@ -553,7 +552,7 @@ _h_trim:
     mov rdi, r13
     mov rsi, r14
     movzx edx, byte ptr [rbx]
-    call _mem_chr
+    call _core_mem_chr
     test rax, rax
     js 2f
     inc rbx
@@ -566,7 +565,7 @@ _h_trim:
     mov rdi, r13
     mov rsi, r14
     movzx edx, byte ptr [rbx + r12 - 1]
-    call _mem_chr
+    call _core_mem_chr
     test rax, rax
     js 4f
     dec r12
@@ -680,12 +679,12 @@ _sb_put:
     mov qword ptr [r13], rax
     mov qword ptr [r13 + 16], r14
     mov rdi, rax
-    call _mem_copy
+    call _core_mem_copy
 2:  mov rdi, qword ptr [r13]
     add rdi, qword ptr [r13 + 8]
     mov rsi, rbx
     mov rdx, r12
-    call _mem_copy
+    call _core_mem_copy
     add qword ptr [r13 + 8], r12
 9:  LEAVE
 
@@ -751,7 +750,7 @@ _h_replace:
     sub rsi, r15
     mov rdx, r13
     mov rcx, r14
-    call _mem_find
+    call _core_mem_find
     test rax, rax
     js 2f
     mov qword ptr [rsp + 16], rax
@@ -881,20 +880,20 @@ _h_sp_emit:
 # ===========================================================================
 #  Types
 # ===========================================================================
-HANDLER _bf_count
+HANDLER _lang_bf_count
     NEED 1
     ARG 0
-    call _val_count
+    call _core_val_count
     jmp Lh_int
 
-HANDLER _bf_is_null
+HANDLER _lang_bf_is_null
     NEED 1
     xor eax, eax
     cmp qword ptr [rbx], V_NULL
     setle al
     jmp Lh_bool
 
-HANDLER _bf_is_array
+HANDLER _lang_bf_is_array
     NEED 1
     cmp qword ptr [rbx], V_ARRAY
     jne Lh_false
@@ -906,7 +905,7 @@ HANDLER _bf_is_array
     jmp Lh_bool
 
 # D6: is_object($v) — stdClass, Collection, builtin objects
-HANDLER _bf_is_object
+HANDLER _lang_bf_is_object
     NEED 1
     mov rdi, qword ptr [rbx]
     mov rsi, qword ptr [rbx + 8]
@@ -914,14 +913,14 @@ HANDLER _bf_is_object
     jmp Lh_bool
 
 # D6: is_callable($v) — closures, and strings naming a known function
-HANDLER _bf_is_callable
+HANDLER _lang_bf_is_callable
     NEED 1
     mov rax, qword ptr [rbx]
     mov rcx, qword ptr [rbx + 8]
     cmp rax, V_OBJECT
     jne 1f
     mov rdi, rcx
-    call _obj_class
+    call _core_obj_class
     test rax, rax
     jz Lh_false
     mov rax, qword ptr [rax + CLS_INVOKE]
@@ -930,12 +929,12 @@ HANDLER _bf_is_callable
     jne Lh_false
     mov rdi, rcx
     mov rsi, qword ptr [rbx + 16]
-    call _helper_find
+    call _core_helper_find
     jmp Lh_bool
 
 # D6: get_class($obj) — the class name of an object: stdClass, Collection,
 # or the builtin class's CLS_NAMEOF / CLS_NAME (registered by its owner)
-HANDLER _bf_get_class
+HANDLER _lang_bf_get_class
     NEED 1
     mov rax, qword ptr [rbx]
     mov rcx, qword ptr [rbx + 8]
@@ -948,7 +947,11 @@ HANDLER _bf_get_class
     test r8, ARRF_OBJECT
     jnz 2f
     jmp 9f
-1:  LA rdi, h_cls_coll
+1:  mov r11, rcx                    # an array class (ARRAY_CLASS): its name
+    call _core_arr_class
+    test rax, rax
+    jz 9f
+    mov rdi, qword ptr [rax + AC_NAME]
     jmp 8f
 2:  LSTR rdi, "stdClass"
     jmp 8f
@@ -956,7 +959,7 @@ HANDLER _bf_get_class
     jne 9f
     mov r14, rdx
     mov rdi, rcx
-    call _obj_class
+    call _core_obj_class
     test rax, rax
     jz 9f
     mov rcx, qword ptr [rax + CLS_NAMEOF]
@@ -970,13 +973,13 @@ HANDLER _bf_get_class
     test rdi, rdi
     jz 9f
 8:  mov r13, rdi
-    call _str_len
+    call _core_str_len
     mov rdx, rax
     mov rax, r13
     jmp Lh_str
 9:  LSTR rdi, "TypeError"
     LSTR rsi, "get_class(): Argument #1 ($object) must be of type object"
-    call _val_throw
+    call _core_val_throw
     jmp Lh_null
 
 # bool h_is_object(t, a) — leaf
@@ -996,49 +999,49 @@ h_is_object:
 # ---------------------------------------------------------------------------
 #  D6: exception objects (OBJ_EXCEPTION, b = EXC*) — (recv_slot, argv, argc)
 # ---------------------------------------------------------------------------
-FN _exm_get_message
+FN _lang_exm_get_message
     mov r9, qword ptr [rdi + 16]
     mov eax, V_STR
     mov rdx, qword ptr [r9 + EX_MSG]
     mov rcx, qword ptr [r9 + EX_MLEN]
     ret
 
-FN _exm_get_code
+FN _lang_exm_get_code
     mov r9, qword ptr [rdi + 16]
     mov rax, qword ptr [r9 + EX_CODE]
     mov rdx, qword ptr [r9 + EX_CODE + 8]
     mov rcx, qword ptr [r9 + EX_CODE + 16]
     ret
 
-FN _exm_get_previous
+FN _lang_exm_get_previous
     mov r9, qword ptr [rdi + 16]
     mov rax, qword ptr [r9 + EX_PREV]
     mov rdx, qword ptr [r9 + EX_PREV + 8]
     mov rcx, qword ptr [r9 + EX_PREV + 16]
     ret
 
-HANDLER _bf_is_string
+HANDLER _lang_bf_is_string
     NEED 1
     xor eax, eax
     cmp qword ptr [rbx], V_STR
     sete al
     jmp Lh_bool
 
-HANDLER _bf_is_int
+HANDLER _lang_bf_is_int
     NEED 1
     xor eax, eax
     cmp qword ptr [rbx], V_INT
     sete al
     jmp Lh_bool
 
-HANDLER _bf_is_bool
+HANDLER _lang_bf_is_bool
     NEED 1
     xor eax, eax
     cmp qword ptr [rbx], V_BOOL
     sete al
     jmp Lh_bool
 
-HANDLER _bf_is_numeric
+HANDLER _lang_bf_is_numeric
     NEED 1
     mov rax, qword ptr [rbx]
     cmp rax, V_INT
@@ -1049,38 +1052,38 @@ HANDLER _bf_is_numeric
     jne Lh_false
     mov rdi, qword ptr [rbx + 8]
     mov rsi, qword ptr [rbx + 16]
-    call _val_is_numeric
+    call _core_val_is_numeric
     jmp Lh_bool
 
-HANDLER _bf_intval
+HANDLER _lang_bf_intval
     NEED 1
     ARG 0
-    call _val_to_int
+    call _core_val_to_int
     jmp Lh_int
 
-HANDLER _bf_strval
+HANDLER _lang_bf_strval
     NEED 1
     SARG 0
     jmp Lh_str
 
-HANDLER _bf_boolval
+HANDLER _lang_bf_boolval
     NEED 1
     ARG 0
-    call _val_truthy
+    call _core_val_truthy
     jmp Lh_bool
 
 # ===========================================================================
 #  Arrays
 # ===========================================================================
 # in_array(needle, array, strict = false)
-HANDLER _bf_in_array
+HANDLER _lang_bf_in_array
     NEED 2
     ARR_ARG 1, r13
     xor r14d, r14d
     cmp r12, 3
     jb 1f
     ARG 2
-    call _val_truthy
+    call _core_val_truthy
     mov r14, rax
 1:  mov r15, qword ptr [r13 + ARR_COUNT]
     mov rax, qword ptr [r13 + ARR_ENTRIES]
@@ -1096,9 +1099,9 @@ HANDLER _bf_in_array
     mov r9, qword ptr [rax + ENT_VAL + 16]
     test r14, r14
     jz 3f
-    call _val_strict_eq
+    call _core_val_strict_eq
     jmp 4f
-3:  call _val_loose_eq
+3:  call _core_val_loose_eq
 4:  test rax, rax
     jnz Lh_true
     add qword ptr [rsp + V24], ENT_SIZE
@@ -1106,27 +1109,27 @@ HANDLER _bf_in_array
     jmp 2b
 
 # array_key_exists(key, array)
-HANDLER _bf_array_key_exists
+HANDLER _lang_bf_array_key_exists
     NEED 2
     ARR_ARG 1, rdi
     mov rsi, qword ptr [rbx]
     mov rdx, qword ptr [rbx + 8]
     mov rcx, qword ptr [rbx + 16]
-    call _arr_find
+    call _core_arr_find
     jmp Lh_bool
 
 # array_keys(array) / array_values(array)
-HANDLER _bf_array_keys
+HANDLER _lang_bf_array_keys
     mov qword ptr [rsp + V25], ENT_KEY
     jmp Lh_keys_values
-HANDLER _bf_array_values
+HANDLER _lang_bf_array_values
     mov qword ptr [rsp + V25], ENT_VAL
 Lh_keys_values:
     NEED 1
     ARR_ARG 0, r13
     mov rdi, qword ptr [r13 + ARR_COUNT]
     inc rdi
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov r14, rax
@@ -1151,7 +1154,7 @@ Lh_keys_values:
 # array_map(callback, array) — D5; one array: its keys are kept, as PHP
 # does; a null callback returns the array
 #   r13 the array, r14 the result, r15 entries left; V24 entry, V25 slot
-HANDLER _bf_array_map
+HANDLER _lang_bf_array_map
     NEED 2
     ARR_ARG 1, r13
     cmp qword ptr [rbx], V_NULL
@@ -1160,7 +1163,7 @@ HANDLER _bf_array_map
     jmp Lh_arr
 1:  mov rdi, qword ptr [r13 + ARR_COUNT]
     inc rdi
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov r14, rax
@@ -1174,13 +1177,13 @@ HANDLER _bf_array_map
     mov rsi, qword ptr [rax + ENT_KEY]
     mov rdx, qword ptr [rax + ENT_KEY + 8]
     mov rcx, qword ptr [rax + ENT_KEY + 16]
-    call _arr_slot
+    call _core_arr_slot
     mov qword ptr [rsp + V25], rax
     ARG 0
     mov rcx, qword ptr [rsp + V24]
     add rcx, ENT_VAL
     mov r8d, 1
-    call _val_call
+    call _core_val_call
     cmp qword ptr fs:[T_val_error], 0
     jne Lh_null
     cmp rax, V_UNDEF
@@ -1202,9 +1205,9 @@ HANDLER _bf_array_map
     jmp Lh_arr
 
 # array_merge(...arrays)
-HANDLER _bf_array_merge
+HANDLER _lang_bf_array_merge
     mov edi, 8
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov r14, rax
@@ -1234,7 +1237,7 @@ HANDLER _bf_array_merge
     jmp Lh_arr
 
 # array_slice(array, offset, length = null, preserve_keys = false)
-HANDLER _bf_array_slice
+HANDLER _lang_bf_array_slice
     NEED 2
     ARR_ARG 0, r13
     mov r14, qword ptr [r13 + ARR_COUNT]
@@ -1270,11 +1273,11 @@ HANDLER _bf_array_slice
     cmp r12, 4
     jb 4f
     ARG 3
-    call _val_truthy
+    call _core_val_truthy
     mov qword ptr [rsp + V25], rax
 4:  mov rdi, qword ptr [rsp + V24]
     inc rdi
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V26], rax
@@ -1294,18 +1297,18 @@ HANDLER _bf_array_slice
     jmp Lh_arr
 
 # array_reverse(array, preserve_keys = false)
-HANDLER _bf_array_reverse
+HANDLER _lang_bf_array_reverse
     NEED 1
     ARR_ARG 0, r13
     xor r14d, r14d
     cmp r12, 2
     jb 1f
     ARG 1
-    call _val_truthy
+    call _core_val_truthy
     mov r14, rax
 1:  mov r15, qword ptr [r13 + ARR_COUNT]
     lea rdi, [r15 + 1]
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V24], rax
@@ -1327,7 +1330,7 @@ HANDLER _bf_array_reverse
 # array_filter(array) — no callback: keeps truthy values, keys preserved
 # array_filter($array, $callback = null, $mode = 0) — D6: a callback gets
 # the value; mode 2 (ARRAY_FILTER_USE_KEY) the key, 1 (USE_BOTH) both
-HANDLER _bf_array_filter
+HANDLER _lang_bf_array_filter
     cmp r12, 1
     jb Lh_err_args
     cmp r12, 3
@@ -1344,12 +1347,12 @@ HANDLER _bf_array_filter
     cmp r12, 3
     jb 0f
     ARG 2
-    call _val_to_int
+    call _core_val_to_int
     mov qword ptr [rsp + V27], rax
 0:  mov r15, qword ptr [r13 + ARR_COUNT]
     mov r14, qword ptr [r13 + ARR_ENTRIES]
     lea rdi, [r15 + 1]
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V24], rax
@@ -1360,7 +1363,7 @@ HANDLER _bf_array_filter
     mov rdi, qword ptr [r14 + ENT_VAL]
     mov rsi, qword ptr [r14 + ENT_VAL + 8]
     mov rdx, qword ptr [r14 + ENT_VAL + 16]
-    call _val_truthy
+    call _core_val_truthy
     jmp 5f
 4:  sub rsp, 48                         # the callback's arguments
     lea rax, [r14 + ENT_VAL]
@@ -1388,12 +1391,12 @@ HANDLER _bf_array_filter
     mov rdi, qword ptr [rax]
     mov rsi, qword ptr [rax + 8]
     mov rdx, qword ptr [rax + 16]
-    call _val_call
+    call _core_val_call
     add rsp, 48
     mov rdi, rax
     mov rsi, rdx
     mov rdx, rcx
-    call _val_truthy
+    call _core_val_truthy
     cmp qword ptr fs:[T_val_error], 0
     jne 3f
 5:  test rax, rax
@@ -1409,7 +1412,7 @@ HANDLER _bf_array_filter
     jmp Lh_arr
 
 # array_key_first(array) / array_key_last(array)
-HANDLER _bf_array_key_first
+HANDLER _lang_bf_array_key_first
     NEED 1
     ARR_ARG 0, r13
     mov rax, qword ptr [r13 + ARR_COUNT]
@@ -1417,7 +1420,7 @@ HANDLER _bf_array_key_first
     jz Lh_null
     mov r8, qword ptr [r13 + ARR_ENTRIES]
     jmp Lh_key_at
-HANDLER _bf_array_key_last
+HANDLER _lang_bf_array_key_last
     NEED 1
     ARR_ARG 0, r13
     mov rax, qword ptr [r13 + ARR_COUNT]
@@ -1434,7 +1437,7 @@ Lh_key_at:
     jmp Lh_value
 
 # array_sum(array)
-HANDLER _bf_array_sum
+HANDLER _lang_bf_array_sum
     NEED 1
     ARR_ARG 0, rax
     mov rcx, qword ptr [rax + ARR_COUNT]
@@ -1453,7 +1456,7 @@ HANDLER _bf_array_sum
     mov rcx, qword ptr [rax + ENT_VAL]
     mov r8, qword ptr [rax + ENT_VAL + 8]
     mov r9, qword ptr [rax + ENT_VAL + 16]
-    call _val_add
+    call _core_val_add
     mov r13, rax
     mov r14, rdx
     mov r15, rcx
@@ -1470,7 +1473,7 @@ HANDLER _bf_array_sum
 # element i = start +- i * step). Non-numeric strings count as 0.
 #   r15 step magnitude (int), V24 step as a double, V25 step not integral,
 #   V26 step negative; then r13/rbx start (int / bits), r14/r12 end
-HANDLER _bf_range
+HANDLER _lang_bf_range
     NEED 2
     mov r15d, 1
     mov rax, 0x3ff0000000000000
@@ -1493,7 +1496,7 @@ HANDLER _bf_range
     btr rdx, 63
     mov qword ptr [rsp + V24], rdx
     mov rdi, rdx
-    call _flt_to_int
+    call _math_flt_to_int
     mov r15, rax
     cvtsi2sd xmm0, r15
     movq xmm1, qword ptr [rsp + V24]
@@ -1564,7 +1567,7 @@ HANDLER _bf_range
     ja 96f
     mov rdi, qword ptr [rsp + V24]
     inc rdi
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V25], rax
@@ -1589,7 +1592,7 @@ HANDLER _bf_range
     ja 21f
     jb 22f
     mov edi, 2
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V25], rax
@@ -1621,12 +1624,12 @@ HANDLER _bf_range
     movq rdi, xmm0
     xor esi, esi
     mov edx, 1
-    call _flt_round
+    call _math_flt_round
     movq xmm0, rax
     cvttsd2si rax, xmm0
     mov qword ptr [rsp + V28], rax
     lea rdi, [rax + 1]
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V25], rax
@@ -1663,16 +1666,16 @@ HANDLER _bf_range
     inc qword ptr [rsp + V26]
     jmp 24b
 96: LSTR rdi, "range(): The supplied range exceeds the maximum array size"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 97: LSTR rdi, "range(): Argument must be a finite, non-zero number"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 98: LSTR rdi, "range(): Argument #3 ($step) must be less than the range spanned by argument #1 ($start) and argument #2 ($end)"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 99: LSTR rdi, "range(): Argument #3 ($step) must be greater than 0 for increasing ranges"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 
 # (type, int, bits) _h_range_in(t, a, b) — a range() end: V_INT or V_FLOAT
@@ -1686,7 +1689,7 @@ _h_range_in:
     mov rdi, rsi
     mov rsi, rdx
     xor edx, edx
-    call _num_scan
+    call _math_num_scan
     test rax, rax
     jnz 2f
 3:  mov eax, V_INT                  # non-numeric strings: 0
@@ -1711,7 +1714,7 @@ _h_range_in:
     ret
 
 # implode(separator, array) / implode(array) / join
-HANDLER _bf_implode
+HANDLER _lang_bf_implode
     NEED 1
     cmp qword ptr [rbx], V_ARRAY
     jne 1f
@@ -1744,7 +1747,7 @@ HANDLER _bf_implode
     mov rdi, qword ptr [rax + ENT_VAL]
     mov rsi, qword ptr [rax + ENT_VAL + 8]
     mov rdx, qword ptr [rax + ENT_VAL + 16]
-    call _val_to_str
+    call _core_val_to_str
     mov rdi, rax
     mov rsi, rdx
     call _sb_put
@@ -1753,7 +1756,7 @@ HANDLER _bf_implode
     jmp 4b
 
 # explode(separator, string, limit = PHP_INT_MAX)
-HANDLER _bf_explode
+HANDLER _lang_bf_explode
     NEED 2
     SARG 0
     mov r13, rax
@@ -1772,7 +1775,7 @@ HANDLER _bf_explode
     cmovz rax, rcx                  # limit 0 means 1
     mov qword ptr [rsp + V25], rax
 1:  mov edi, 4
-    call _arr_new
+    call _core_arr_new
     test rax, rax
     jz Lh_oom
     mov qword ptr [rsp + V26], rax
@@ -1791,7 +1794,7 @@ HANDLER _bf_explode
     sub rsi, rax
     mov rdx, r13
     mov rcx, r14
-    call _mem_find
+    call _core_mem_find
     test rax, rax
     js 4f
     mov qword ptr [rsp + V28], rax
@@ -1829,10 +1832,10 @@ HANDLER _bf_explode
 # ===========================================================================
 #  Strings
 # ===========================================================================
-HANDLER _bf_strtoupper
+HANDLER _lang_bf_strtoupper
     mov r13d, 1
     jmp Lh_case
-HANDLER _bf_strtolower
+HANDLER _lang_bf_strtolower
     xor r13d, r13d
 Lh_case:
     NEED 1
@@ -1845,10 +1848,10 @@ Lh_case:
     jz Lh_null
     jmp Lh_str
 
-HANDLER _bf_ucfirst
+HANDLER _lang_bf_ucfirst
     mov r13d, 1
     jmp Lh_first
-HANDLER _bf_lcfirst
+HANDLER _lang_bf_lcfirst
     xor r13d, r13d
 Lh_first:
     NEED 1
@@ -1865,7 +1868,7 @@ Lh_first:
     mov rdi, rax
     mov rsi, r14
     mov rdx, r15
-    call _mem_copy
+    call _core_mem_copy
     mov rcx, qword ptr [rsp + V24]
     movzx eax, byte ptr [rcx]
     test r13, r13
@@ -1879,7 +1882,7 @@ Lh_first:
     jmp Lh_str
 
 # ucwords(string, delimiters = " \t\r\n\f\v")
-HANDLER _bf_ucwords
+HANDLER _lang_bf_ucwords
     NEED 1
     SARG 0
     mov r13, rax
@@ -1899,7 +1902,7 @@ HANDLER _bf_ucwords
     mov rdi, rax
     mov rsi, r13
     mov rdx, r14
-    call _mem_copy
+    call _core_mem_copy
     mov qword ptr [rsp + V26], 0
 2:  mov rax, qword ptr [rsp + V26]
     cmp rax, r14
@@ -1909,7 +1912,7 @@ HANDLER _bf_ucwords
     movzx edx, byte ptr [r13 + rax - 1]
     mov rdi, r15
     mov rsi, qword ptr [rsp + V24]
-    call _mem_chr
+    call _core_mem_chr
     test rax, rax
     js 5f
 3:  mov rcx, qword ptr [rsp + V25]
@@ -1924,13 +1927,13 @@ HANDLER _bf_ucwords
     jmp Lh_str
 
 # trim / ltrim / rtrim (string, characters = " \t\n\r\0\x0B")
-HANDLER _bf_trim
+HANDLER _lang_bf_trim
     mov r13d, 3
     jmp Lh_trim
-HANDLER _bf_ltrim
+HANDLER _lang_bf_ltrim
     mov r13d, 1
     jmp Lh_trim
-HANDLER _bf_rtrim
+HANDLER _lang_bf_rtrim
     mov r13d, 2
 Lh_trim:
     NEED 1
@@ -1954,7 +1957,7 @@ Lh_trim:
     jmp Lh_str
 
 # str_repeat(string, times)
-HANDLER _bf_str_repeat
+HANDLER _lang_bf_str_repeat
     NEED 2
     SARG 0
     mov r13, rax
@@ -1983,7 +1986,7 @@ HANDLER _bf_str_repeat
     mov rdi, qword ptr [rsp + V26]
     mov rsi, r13
     mov rdx, r14
-    call _mem_copy
+    call _core_mem_copy
     mov qword ptr [rsp + V26], rax
     dec r15
     jmp 1b
@@ -1991,14 +1994,14 @@ HANDLER _bf_str_repeat
     mov rdx, qword ptr [rsp + V24]
     jmp Lh_str
 
-HANDLER _bf_strlen
+HANDLER _lang_bf_strlen
     NEED 1
     SARG 0
     mov rax, rdx
     jmp Lh_int
 
 # substr(string, offset, length = null)
-HANDLER _bf_substr
+HANDLER _lang_bf_substr
     NEED 2
     SARG 0
     mov r13, rax
@@ -2036,13 +2039,13 @@ HANDLER _bf_substr
     jmp Lh_str
 
 # str_contains / str_starts_with / str_ends_with (haystack, needle)
-HANDLER _bf_str_contains
+HANDLER _lang_bf_str_contains
     mov qword ptr [rsp + V25], 0
     jmp Lh_strpos
-HANDLER _bf_str_starts_with
+HANDLER _lang_bf_str_starts_with
     mov qword ptr [rsp + V25], 1
     jmp Lh_strpos
-HANDLER _bf_str_ends_with
+HANDLER _lang_bf_str_ends_with
     mov qword ptr [rsp + V25], 2
 Lh_strpos:
     NEED 2
@@ -2060,7 +2063,7 @@ Lh_strpos:
     mov rsi, r14
     mov rdx, r15
     mov rcx, qword ptr [rsp + V24]
-    call _mem_find
+    call _core_mem_find
     xor ecx, ecx
     test rax, rax
     setge cl
@@ -2073,12 +2076,12 @@ Lh_strpos:
     sub rdi, qword ptr [rsp + V24]
 2:  mov rsi, r15
     mov rdx, qword ptr [rsp + V24]
-    call _mem_eq
+    call _core_mem_eq
     jmp Lh_bool
 
 # str_replace(search, replace, subject) — search may be an array; replace
 # then may be an array too (missing replacements are "")
-HANDLER _bf_str_replace
+HANDLER _lang_bf_str_replace
     NEED 3
     SARG 2
     mov r13, rax
@@ -2115,7 +2118,7 @@ HANDLER _bf_str_replace
     mov rdi, qword ptr [rax + ENT_VAL]
     mov rsi, qword ptr [rax + ENT_VAL + 8]
     mov rdx, qword ptr [rax + ENT_VAL + 16]
-    call _val_to_str
+    call _core_val_to_str
     mov qword ptr [rsp + V28], rax
     mov qword ptr [rsp + VTMP], rdx
     mov rcx, qword ptr [rsp + V27]
@@ -2129,7 +2132,7 @@ HANDLER _bf_str_replace
     mov rdi, qword ptr [rax + ENT_VAL]
     mov rsi, qword ptr [rax + ENT_VAL + 8]
     mov rdx, qword ptr [rax + ENT_VAL + 16]
-    call _val_to_str
+    call _core_val_to_str
     jmp 8f
 71: lea rax, [rip + h_empty]
     xor edx, edx
@@ -2152,7 +2155,7 @@ HANDLER _bf_str_replace
     jmp Lh_str
 
 # nl2br(string) — "<br />" before every \r\n, \n\r, \n, \r
-HANDLER _bf_nl2br
+HANDLER _lang_bf_nl2br
     NEED 1
     SARG 0
     mov r13, rax
@@ -2200,14 +2203,14 @@ HANDLER _bf_nl2br
     jmp Lh_sb
 
 # e(value) — Htmlable values come back as they are
-HANDLER _bf_e
+HANDLER _lang_bf_e
     NEED 1
     cmp qword ptr [rbx], V_HTML
     jne Lh_escape
     mov rax, qword ptr [rbx + 8]
     mov rdx, qword ptr [rbx + 16]
     jmp Lh_str
-HANDLER _bf_htmlspecialchars
+HANDLER _lang_bf_htmlspecialchars
 Lh_escape:
     NEED 1
     SARG 0
@@ -2216,10 +2219,10 @@ Lh_escape:
     call _h_escape
     jmp Lh_str
 
-HANDLER _bf_json_encode
+HANDLER _lang_bf_json_encode
     NEED 1
     ARG 0
-    call _val_json
+    call _core_val_json
     test rdx, rdx
     jz Lh_false                     # INF / NAN / bad UTF-8: false
     jmp Lh_str
@@ -2231,7 +2234,7 @@ HANDLER _bf_json_encode
 # zeros)
 #   r13 decimals, r14 negative, r15/V24 decimal separator, V25/V26
 #   thousands separator, V27/V28 scratch; rbx/r12 fraction digits
-HANDLER _bf_number_format
+HANDLER _lang_bf_number_format
     NEED 1
     NARG 0
     mov qword ptr [rsp + V27], rax
@@ -2340,7 +2343,7 @@ HANDLER _bf_number_format
 22: mov rdi, rcx                    # round(|d|, decimals)
     mov rsi, r13
     mov edx, 1
-    call _flt_round
+    call _math_flt_round
     mov rcx, rax
     add rcx, rcx
     jnz 221f
@@ -2358,7 +2361,7 @@ HANDLER _bf_number_format
     mov esi, 70                     # 'F'
     mov rdx, r13
     mov rcx, qword ptr [rsp + V28]
-    call _flt_conv_fp
+    call _math_flt_conv_fp
     mov r8, rax                     # length
     mov rsi, rax
     xor edx, edx
@@ -2434,10 +2437,10 @@ HANDLER _bf_number_format
 # frameless max/min: ints and floats compared as numbers when exact), or
 # more (the int / float / generic loop of PHP_FUNCTION(max))
 #   r13 = direction (1 max, -1 min); V25 = best slot
-HANDLER _bf_max
+HANDLER _lang_bf_max
     mov r13, 1
     jmp Lh_extreme
-HANDLER _bf_min
+HANDLER _lang_bf_min
     mov r13, -1
 Lh_extreme:
     NEED 1
@@ -2465,7 +2468,7 @@ Lh_extreme:
     mov rcx, qword ptr [rax]
     mov r8, qword ptr [rax + 8]
     mov r9, qword ptr [rax + 16]
-    call _val_compare
+    call _core_val_compare
     mov rcx, r13
     neg rcx
     imul rax, rcx
@@ -2530,7 +2533,7 @@ Lh_extreme:
     mov rcx, qword ptr [rbx + 24]
     mov r8, qword ptr [rbx + 32]
     mov r9, qword ptr [rbx + 40]
-    call _val_compare
+    call _core_val_compare
     xor ecx, ecx
     xor edx, edx
     cmp rax, 0
@@ -2627,7 +2630,7 @@ Lh_extreme:
     mov r8, qword ptr [rax + 8]
     mov r9, qword ptr [rax + 16]
     mov rcx, qword ptr [rax]
-    call _val_compare
+    call _core_val_compare
     imul rax, r13
     test rax, rax
     jle 39f
@@ -2641,31 +2644,31 @@ Lh_extreme:
     jmp Lh_value
 
 # floatval / doubleval: the (float) cast
-HANDLER _bf_floatval
+HANDLER _lang_bf_floatval
     NEED 1
     ARG 0
-    call _val_to_float
+    call _core_val_to_float
     jmp Lh_float
 
-HANDLER _bf_is_float
+HANDLER _lang_bf_is_float
     NEED 1
     xor eax, eax
     cmp qword ptr [rbx], V_FLOAT
     sete al
     jmp Lh_bool
 
-HANDLER _bf_pi
+HANDLER _lang_bf_pi
     mov rax, 0x400921fb54442d18
     jmp Lh_float
 
-HANDLER _bf_sqrt
+HANDLER _lang_bf_sqrt
     NEED 1
     DARG 0
     mov rdi, rax
-    call _m_sqrt
+    call _math_sqrt
     jmp Lh_float
 
-HANDLER _bf_is_finite
+HANDLER _lang_bf_is_finite
     NEED 1
     DARG 0
     shr rax, 52
@@ -2675,7 +2678,7 @@ HANDLER _bf_is_finite
     movzx eax, al
     jmp Lh_bool
 
-HANDLER _bf_is_infinite
+HANDLER _lang_bf_is_infinite
     NEED 1
     DARG 0
     add rax, rax
@@ -2685,7 +2688,7 @@ HANDLER _bf_is_infinite
     movzx eax, al
     jmp Lh_bool
 
-HANDLER _bf_is_nan
+HANDLER _lang_bf_is_nan
     NEED 1
     DARG 0
     add rax, rax
@@ -2696,7 +2699,7 @@ HANDLER _bf_is_nan
     jmp Lh_bool
 
 # fdiv: IEEE division (no error for 0)
-HANDLER _bf_fdiv
+HANDLER _lang_bf_fdiv
     NEED 2
     DARG 0
     mov r13, rax
@@ -2707,27 +2710,27 @@ HANDLER _bf_fdiv
     movq rax, xmm0
     jmp Lh_float
 
-HANDLER _bf_fmod
+HANDLER _lang_bf_fmod
     NEED 2
     DARG 0
     mov r13, rax
     DARG 1
     mov rsi, rax
     mov rdi, r13
-    call _flt_fmod
+    call _math_flt_fmod
     jmp Lh_float
 
 # pow(base, exp): the ** operator
-HANDLER _bf_pow
+HANDLER _lang_bf_pow
     NEED 2
     mov rcx, qword ptr [rbx + 24]
     mov r8, qword ptr [rbx + 32]
     mov r9, qword ptr [rbx + 40]
     ARG 0
-    call _val_pow
+    call _core_val_pow
     jmp Lh_value
 
-# The C math functions PHP calls: musl's, bit for bit (Libm.x86_64.s)
+# The C math functions PHP calls: musl's, bit for bit (Math/src/Libm.x86_64.s)
 .macro LIBM1 name, fn
 HANDLER \name
     NEED 1
@@ -2747,35 +2750,35 @@ HANDLER \name
     call \fn
     jmp Lh_float
 .endm
-LIBM1 _bf_exp, _m_exp
-LIBM1 _bf_expm1, _m_expm1
-LIBM1 _bf_log10, _m_log10
-LIBM1 _bf_log1p, _m_log1p
-LIBM1 _bf_sin, _m_sin
-LIBM1 _bf_cos, _m_cos
-LIBM1 _bf_tan, _m_tan
-LIBM1 _bf_asin, _m_asin
-LIBM1 _bf_acos, _m_acos
-LIBM1 _bf_atan, _m_atan
-LIBM1 _bf_sinh, _m_sinh
-LIBM1 _bf_cosh, _m_cosh
-LIBM1 _bf_tanh, _m_tanh
-LIBM1 _bf_asinh, _m_asinh
-LIBM1 _bf_acosh, _m_acosh
-LIBM1 _bf_atanh, _m_atanh
-LIBM2 _bf_atan2, _m_atan2
-LIBM2 _bf_hypot, _m_hypot
+LIBM1 _lang_bf_exp, _math_exp
+LIBM1 _lang_bf_expm1, _math_expm1
+LIBM1 _lang_bf_log10, _math_log10
+LIBM1 _lang_bf_log1p, _math_log1p
+LIBM1 _lang_bf_sin, _math_sin
+LIBM1 _lang_bf_cos, _math_cos
+LIBM1 _lang_bf_tan, _math_tan
+LIBM1 _lang_bf_asin, _math_asin
+LIBM1 _lang_bf_acos, _math_acos
+LIBM1 _lang_bf_atan, _math_atan
+LIBM1 _lang_bf_sinh, _math_sinh
+LIBM1 _lang_bf_cosh, _math_cosh
+LIBM1 _lang_bf_tanh, _math_tanh
+LIBM1 _lang_bf_asinh, _math_asinh
+LIBM1 _lang_bf_acosh, _math_acosh
+LIBM1 _lang_bf_atanh, _math_atanh
+LIBM2 _lang_bf_atan2, _math_atan2
+LIBM2 _lang_bf_hypot, _math_hypot
 
 # log(num, base = M_E): base 2 → log2, 10 → log10, 1 → NAN, <= 0 → error,
 # else log(num) / log(base) (divsd: inf/inf is the default NaN 0xfff8...)
-HANDLER _bf_log
+HANDLER _lang_bf_log
     NEED 1
     DARG 0
     mov r13, rax
     cmp r12, 2
     jae 1f
     mov rdi, r13
-    call _m_log
+    call _math_log
     jmp Lh_float
 1:  DARG 1
     mov r14, rax
@@ -2783,13 +2786,13 @@ HANDLER _bf_log
     cmp r14, rcx
     jne 2f
     mov rdi, r13
-    call _m_log2
+    call _math_log2
     jmp Lh_float
 2:  mov rcx, 0x4024000000000000     # 10.0
     cmp r14, rcx
     jne 3f
     mov rdi, r13
-    call _m_log10
+    call _math_log10
     jmp Lh_float
 3:  mov rcx, 0x3ff0000000000000     # 1.0
     cmp r14, rcx
@@ -2802,13 +2805,13 @@ HANDLER _bf_log
     ja 5f                           # > 0
     jp 5f                           # NAN
     LSTR rdi, "log(): Argument #2 ($base) must be greater than 0"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 5:  mov rdi, r13
-    call _m_log
+    call _math_log
     mov r13, rax
     mov rdi, r14
-    call _m_log
+    call _math_log
     movq xmm0, r13
     movq xmm1, rax
     divsd xmm0, xmm1
@@ -2816,7 +2819,7 @@ HANDLER _bf_log
     jmp Lh_float
 
 # deg2rad: (num / 180.0) * M_PI; rad2deg: (num / M_PI) * 180.0
-HANDLER _bf_deg2rad
+HANDLER _lang_bf_deg2rad
     NEED 1
     DARG 0
     movq xmm0, rax
@@ -2829,7 +2832,7 @@ HANDLER _bf_deg2rad
     movq rax, xmm0
     jmp Lh_float
 
-HANDLER _bf_rad2deg
+HANDLER _lang_bf_rad2deg
     NEED 1
     DARG 0
     movq xmm0, rax
@@ -2843,7 +2846,7 @@ HANDLER _bf_rad2deg
     jmp Lh_float
 
 # floor / ceil: always a float
-HANDLER _bf_floor
+HANDLER _lang_bf_floor
     NEED 1
     NARG 0
     mov rdi, rax
@@ -2854,7 +2857,7 @@ HANDLER _bf_floor
     call _h_frint
     jmp Lh_float
 
-HANDLER _bf_ceil
+HANDLER _lang_bf_ceil
     NEED 1
     NARG 0
     mov rdi, rax
@@ -2898,7 +2901,7 @@ _h_frint:
 9:  ret
 
 # round(num, precision = 0, mode = PHP_ROUND_HALF_UP): always a float
-HANDLER _bf_round
+HANDLER _lang_bf_round
     NEED 1
     NARG 0
     mov r13, rax
@@ -2926,14 +2929,14 @@ HANDLER _bf_round
 1:  mov rdi, rax
     mov rsi, r15
     mov rdx, qword ptr [rsp + V24]
-    call _flt_round
+    call _math_flt_round
     jmp Lh_float
 2:  LSTR rdi, "round(): Argument #3 ($mode) must be a valid rounding mode (RoundingMode::*)"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 
 # intdiv(int, int)
-HANDLER _bf_intdiv
+HANDLER _lang_bf_intdiv
     NEED 2
     ARG 0
     call _h_long
@@ -2957,10 +2960,10 @@ HANDLER _bf_intdiv
     idiv rcx
     jmp Lh_int
 1:  LSTR rdi, "Division by zero"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 2:  LSTR rdi, "Division of PHP_INT_MIN by -1 is not an integer"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 
 # (int, ok) _h_long(t, a, b) — Z_PARAM_LONG: floats must be finite and in
@@ -2993,7 +2996,7 @@ _h_long:
     ret
 
 # abs(int|float): abs(PHP_INT_MIN) is a float
-HANDLER _bf_abs
+HANDLER _lang_bf_abs
     NEED 1
     NARG 0
     cmp rax, V_FLOAT
@@ -3010,7 +3013,7 @@ HANDLER _bf_abs
     jmp Lh_float
 
 # str_pad(string, length, pad_string = " ", pad_type = STR_PAD_RIGHT)
-HANDLER _bf_str_pad
+HANDLER _lang_bf_str_pad
     NEED 2
     SARG 0
     mov r13, rax
@@ -3060,7 +3063,7 @@ HANDLER _bf_str_pad
     mov rdx, r14
     jmp Lh_str
 
-HANDLER _bf_strrev
+HANDLER _lang_bf_strrev
     NEED 1
     SARG 0
     mov r13, rax
@@ -3083,7 +3086,7 @@ HANDLER _bf_strrev
 
 # sprintf(format, ...values) — %[argnum$][flags][width][.precision]spec,
 # flags - + 0 space 'c; specs s d u c x X o b, and e E f F g G on integers
-HANDLER _bf_sprintf
+HANDLER _lang_bf_sprintf
     NEED 1
     SARG 0
     mov r13, rax                    # format
@@ -3096,7 +3099,7 @@ HANDLER _bf_sprintf
     mov rsi, r14
     sub rsi, r15
     mov edx, 37
-    call _mem_chr
+    call _core_mem_chr
     test rax, rax
     js 90f
     mov qword ptr [rsp + V25], rax
@@ -3222,7 +3225,7 @@ HANDLER _bf_sprintf
     mov rdi, qword ptr [rcx]
     mov rsi, qword ptr [rcx + 8]
     mov rdx, qword ptr [rcx + 16]
-    call _val_to_str
+    call _core_val_to_str
     mov rcx, qword ptr fs:[T_h_spec + SP_PREC]
     test rcx, rcx
     js 601f
@@ -3239,7 +3242,7 @@ HANDLER _bf_sprintf
     mov rdi, qword ptr [rcx]
     mov rsi, qword ptr [rcx + 8]
     mov rdx, qword ptr [rcx + 16]
-    call _val_to_int
+    call _core_val_to_int
     mov qword ptr [rsp + V27], rax
     mov rdi, rax
     test rdi, rdi
@@ -3283,7 +3286,7 @@ HANDLER _bf_sprintf
     mov rdi, qword ptr [rcx]
     mov rsi, qword ptr [rcx + 8]
     mov rdx, qword ptr [rcx + 16]
-    call _val_to_int
+    call _core_val_to_int
     mov rdi, rax
     mov rsi, qword ptr [rsp + V25]
     mov rdx, qword ptr [rsp + V27]
@@ -3302,7 +3305,7 @@ HANDLER _bf_sprintf
     mov rdi, qword ptr [rcx]
     mov rsi, qword ptr [rcx + 8]
     mov rdx, qword ptr [rcx + 16]
-    call _val_to_float
+    call _core_val_to_float
     mov qword ptr [rsp + V25], rax
     mov rcx, qword ptr fs:[T_h_spec + SP_PREC] # 6 by default, at most 53
     test rcx, rcx
@@ -3333,7 +3336,7 @@ HANDLER _bf_sprintf
     mov esi, 70
 712: mov rdx, qword ptr [rsp + V26]
     mov rcx, qword ptr [rsp + VTMP]
-    call _flt_conv_fp
+    call _math_flt_conv_fp
     mov rcx, rax
     mov r8, rdx
     mov rdx, qword ptr [rsp + VTMP]
@@ -3350,7 +3353,7 @@ HANDLER _bf_sprintf
     mov edx, 69
 722: mov rdi, qword ptr [rsp + V25]
     mov rcx, qword ptr [rsp + VTMP]
-    call _flt_gcvt
+    call _math_flt_gcvt
     mov rcx, rax
     mov rdx, qword ptr [rsp + VTMP]
     cmp byte ptr [rdx], 45
@@ -3411,7 +3414,7 @@ HANDLER _bf_sprintf
     mov rdi, qword ptr [rcx]
     mov rsi, qword ptr [rcx + 8]
     mov rdx, qword ptr [rcx + 16]
-    call _val_to_int
+    call _core_val_to_int
     mov rdi, rax
     call _sb_byte
     jmp 1b
@@ -3421,16 +3424,16 @@ HANDLER _bf_sprintf
     call _sb_put
     jmp Lh_sb
 97: LSTR rdi, "sprintf(): too few arguments"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 98: LSTR rdi, "sprintf(): invalid format"
-    call _val_set_error
+    call _core_val_set_error
     jmp Lh_null
 
 # ===========================================================================
 #  Str::
 # ===========================================================================
-HANDLER _bf_str_length
+HANDLER _lang_bf_str_length
     NEED 1
     SARG 0
     mov rdi, rax
@@ -3439,7 +3442,7 @@ HANDLER _bf_str_length
     jmp Lh_int
 
 # Str::limit(value, limit = 100, end = '...', preserveWords = false)
-HANDLER _bf_str_limit
+HANDLER _lang_bf_str_limit
     NEED 1
     SARG 0
     mov r13, rax
@@ -3461,7 +3464,7 @@ HANDLER _bf_str_limit
     cmp r12, 4
     jb 2f
     ARG 3
-    call _val_truthy
+    call _core_val_truthy
     mov qword ptr [rsp + V26], rax
 2:  mov rdi, r13
     mov rsi, r14
@@ -3508,7 +3511,7 @@ HANDLER _bf_str_limit
     jmp Lh_str
 
 # Str::title(value) — mb_convert_case(MB_CASE_TITLE), ASCII letters
-HANDLER _bf_str_title
+HANDLER _lang_bf_str_title
     NEED 1
     SARG 0
     mov r13, rax
@@ -3556,7 +3559,7 @@ HANDLER _bf_str_title
     jmp Lh_str
 
 # Str::slug(title, separator = '-') — ASCII; other bytes are dropped
-HANDLER _bf_str_slug
+HANDLER _lang_bf_str_slug
     NEED 1
     SARG 0
     mov r13, rax
@@ -3611,7 +3614,7 @@ HANDLER _bf_str_slug
     mov rdi, r15
     mov rsi, qword ptr [rsp + V24]
     mov rdx, rbx
-    call _mem_chr
+    call _core_mem_chr
     test rax, rax
     js 3b                           # punctuation: dropped
 4:  mov qword ptr [rsp + V27], 1
@@ -3632,7 +3635,7 @@ HANDLER _bf_str_slug
 
 # Str::plural(value, count = 2) — English subset: irregulars, uncountables,
 # -y → -ies, -s/-x/-z/-ch/-sh → -es, else -s; an all-caps word stays all caps
-HANDLER _bf_str_plural
+HANDLER _lang_bf_str_plural
     NEED 1
     SARG 0
     mov r13, rax
@@ -3642,7 +3645,7 @@ HANDLER _bf_str_plural
     cmp qword ptr [rbx + 24], V_ARRAY
     jne 12f
     ARG 1
-    call _val_count
+    call _core_val_count
     jmp 13f
 12: IARG 1, 2
 13: mov rcx, rax
@@ -3701,7 +3704,7 @@ HANDLER _bf_str_plural
 34: mov rax, qword ptr [rsp + V25]  # irregular plural, in the word's case
     mov r15, qword ptr [rax + 8]
     mov rdi, r15
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, r15
     cmp qword ptr [rsp + V26], 0
@@ -3793,13 +3796,13 @@ HANDLER _bf_str_plural
 # Str::contains / Str::startsWith / Str::endsWith (haystack, needles) —
 # needles: a string or an array of strings; empty needles never match.
 # Str::contains takes a third ignoreCase argument.
-HANDLER _bf_str_s_contains
+HANDLER _lang_bf_str_s_contains
     mov qword ptr [rsp + V27], 0
     jmp Lh_needles
-HANDLER _bf_str_s_starts_with
+HANDLER _lang_bf_str_s_starts_with
     mov qword ptr [rsp + V27], 1
     jmp Lh_needles
-HANDLER _bf_str_s_ends_with
+HANDLER _lang_bf_str_s_ends_with
     mov qword ptr [rsp + V27], 2
 Lh_needles:
     NEED 2
@@ -3812,7 +3815,7 @@ Lh_needles:
     cmp r12, 3
     jb 1f
     ARG 2
-    call _val_truthy
+    call _core_val_truthy
     mov qword ptr [rsp + V28], rax
     test rax, rax
     jz 1f
@@ -3841,7 +3844,7 @@ Lh_needles:
     mov rdi, qword ptr [r15]
     mov rsi, qword ptr [r15 + 8]
     mov rdx, qword ptr [r15 + 16]
-    call _val_to_str
+    call _core_val_to_str
     test rdx, rdx
     jz 6f
     mov rbx, rax
@@ -3864,7 +3867,7 @@ Lh_needles:
     mov rsi, r14
     mov rdx, rbx
     mov rcx, r12
-    call _mem_find
+    call _core_mem_find
     test rax, rax
     jge Lh_true
     jmp 6f
@@ -3875,7 +3878,7 @@ Lh_needles:
     sub rdi, r12
 42: mov rsi, rbx
     mov rdx, r12
-    call _mem_eq
+    call _core_mem_eq
     test rax, rax
     jnz Lh_true
 6:  add r15, qword ptr [rsp + V24]

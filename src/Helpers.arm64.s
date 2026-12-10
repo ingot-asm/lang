@@ -143,11 +143,11 @@ SECTION_TEXT
 .p2align 2
 Lh_err_args:
     LSTR x0, "Invalid arguments"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 Lh_oom:
     LSTR x0, "Out of memory"
-    bl _val_set_error
+    bl _core_val_set_error
 Lh_null:
     mov x0, #V_NULL
     mov x1, #0
@@ -190,7 +190,6 @@ Lh_value:                           // x0, x1, x2 already set
     LEAVE
 
 SECTION_CSTRING
-h_cls_coll:          .asciz "Illuminate\\Support\\Collection"
 
 
 // Str::plural word lists (a subset of doctrine/inflector)
@@ -282,7 +281,7 @@ _h_sarg:
     madd x9, x2, x9, x0
     ldp x0, x1, [x9]
     ldr x2, [x9, #16]
-    b _val_to_str
+    b _core_val_to_str
 1:  LA x0, h_empty
     mov x1, #0
     ret
@@ -298,7 +297,7 @@ _h_iarg:
     b.le 1f
     ldp x0, x1, [x9]
     ldr x2, [x9, #16]
-    b _val_to_int
+    b _core_val_to_int
 1:  mov x0, x3
     ret
 
@@ -328,7 +327,7 @@ _h_num:
 4:  mov x0, x1
     mov x1, x2
     mov x2, #0
-    b _num_scan
+    b _math_num_scan
 
 // bits _h_as_dbl(type, value) — leaf; an _h_num result as a double
 _h_as_dbl:
@@ -359,10 +358,10 @@ _h_exact:
 _h_alloc:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl _arena_alloc
+    bl _core_arena_alloc
     cbnz x0, 1f
     LSTR x0, "Out of memory"
-    bl _val_set_error
+    bl _core_val_set_error
     mov x0, #0
 1:  ldp x29, x30, [sp], #16
     ret
@@ -387,7 +386,7 @@ _h_push_value:
     mov x19, x1
     mov x20, x2
     mov x21, x3
-    bl _arr_push
+    bl _core_arr_push
     mov x1, x19
     mov x2, x20
     mov x3, x21
@@ -408,11 +407,11 @@ _h_push_entry:
     cmp x9, #V_INT
     b.ne 1f
     cbnz x2, 1f
-    bl _arr_push
+    bl _core_arr_push
     b 2f
 1:  ldp x1, x2, [x19, #ENT_KEY]
     ldr x3, [x19, #ENT_KEY + 16]
-    bl _arr_slot
+    bl _core_arr_slot
 2:  ldp x1, x2, [x19, #ENT_VAL]
     ldr x3, [x19, #ENT_VAL + 16]
     bl _h_store3
@@ -456,7 +455,7 @@ _h_ucfirst_copy:
     mov x21, x0
     mov x1, x19
     mov x2, x20
-    bl _mem_copy
+    bl _core_mem_copy
     cbz x20, 1f
     ldrb w0, [x21]
     TOUPPER w0, w9
@@ -478,10 +477,10 @@ _h_concat:
     mov x23, x0
     mov x1, x19
     mov x2, x20
-    bl _mem_copy
+    bl _core_mem_copy
     mov x1, x21
     mov x2, x22
-    bl _mem_copy
+    bl _core_mem_copy
     mov x0, x23
     add x1, x20, x22
 9:  LEAVE
@@ -528,7 +527,7 @@ _h_trim:
     mov x0, x21
     mov x1, x22
     ldrb w2, [x19]
-    bl _mem_chr
+    bl _core_mem_chr
     tbnz x0, #63, 2f
     add x19, x19, #1
     sub x20, x20, #1
@@ -539,7 +538,7 @@ _h_trim:
     mov x1, x22
     sub x9, x20, #1
     ldrb w2, [x19, x9]
-    bl _mem_chr
+    bl _core_mem_chr
     tbnz x0, #63, 4f
     sub x20, x20, #1
     b 3b
@@ -648,12 +647,12 @@ _sb_put:
     ldp x1, x2, [x21]
     str x0, [x21]
     str x22, [x21, #16]
-    bl _mem_copy
+    bl _core_mem_copy
 2:  ldp x0, x10, [x21]
     add x0, x0, x10
     mov x1, x19
     mov x2, x20
-    bl _mem_copy
+    bl _core_mem_copy
     ldr x10, [x21, #8]
     add x10, x10, x20
     str x10, [x21, #8]
@@ -724,7 +723,7 @@ _h_replace:
     sub x1, x20, x25
     mov x2, x21
     mov x3, x22
-    bl _mem_find
+    bl _core_mem_find
     tbnz x0, #63, 2f
     mov x26, x0
     add x0, x19, x25
@@ -848,20 +847,20 @@ _h_sp_emit:
 // ===========================================================================
 //  Types
 // ===========================================================================
-HANDLER _bf_count
+HANDLER _lang_bf_count
     NEED 1
     ARG 0
-    bl _val_count
+    bl _core_val_count
     b Lh_int
 
-HANDLER _bf_is_null
+HANDLER _lang_bf_is_null
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_NULL
     cset x0, le
     b Lh_bool
 
-HANDLER _bf_is_array
+HANDLER _lang_bf_is_array
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_ARRAY
@@ -873,7 +872,7 @@ HANDLER _bf_is_array
     b Lh_bool
 
 // D6: is_object($v) — stdClass, Collection, builtin objects
-HANDLER _bf_is_object
+HANDLER _lang_bf_is_object
     NEED 1
     ldp x0, x1, [x19]
     bl h_is_object
@@ -881,13 +880,13 @@ HANDLER _bf_is_object
 
 // D6: is_callable($v) — invokable objects (closures: CLS_INVOKE), and
 // strings naming a registered function
-HANDLER _bf_is_callable
+HANDLER _lang_bf_is_callable
     NEED 1
     ldp x9, x10, [x19]
     cmp x9, #V_OBJECT
     b.ne 1f
     mov x0, x10
-    bl _obj_class
+    bl _core_obj_class
     cbz x0, Lh_false
     ldr x0, [x0, #CLS_INVOKE]
     b Lh_bool
@@ -895,12 +894,12 @@ HANDLER _bf_is_callable
     b.ne Lh_false
     mov x0, x10
     ldr x1, [x19, #16]
-    bl _helper_find
+    bl _core_helper_find
     b Lh_bool
 
 // D6: get_class($obj) — the class name of an object: stdClass, Collection,
 // or the builtin class's CLS_NAMEOF / CLS_NAME (registered by its owner)
-HANDLER _bf_get_class
+HANDLER _lang_bf_get_class
     NEED 1
     ldp x9, x10, [x19]
     ldr x11, [x19, #16]
@@ -910,7 +909,10 @@ HANDLER _bf_get_class
     tbnz x12, #1, 1f
     tbnz x12, #0, 2f
     b 9f
-1:  LA x0, h_cls_coll
+1:  mov x9, x10                     // an array class (ARRAY_CLASS): its name
+    bl _core_arr_class
+    cbz x9, 9f
+    ldr x0, [x9, #AC_NAME]
     b 8f
 2:  LSTR x0, "stdClass"
     b 8f
@@ -918,7 +920,7 @@ HANDLER _bf_get_class
     b.ne 9f
     mov x21, x11
     mov x0, x10
-    bl _obj_class
+    bl _core_obj_class
     cbz x0, 9f
     ldr x9, [x0, #CLS_NAMEOF]
     cbz x9, 4f
@@ -928,13 +930,13 @@ HANDLER _bf_get_class
 4:  ldr x0, [x0, #CLS_NAME]
     cbz x0, 9f
 8:  mov x19, x0
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x19
     b Lh_str
 9:  LSTR x0, "TypeError"
     LSTR x1, "get_class(): Argument #1 ($object) must be of type object"
-    bl _val_throw
+    bl _core_val_throw
     b Lh_null
 
 // bool h_is_object(t, a) — leaf
@@ -953,47 +955,47 @@ h_is_object:
 // ---------------------------------------------------------------------------
 //  D6: exception objects (OBJ_EXCEPTION, b = EXC*) — (recv_slot, argv, argc)
 // ---------------------------------------------------------------------------
-FN _exm_get_message
+FN _lang_exm_get_message
     ldr x9, [x0, #16]
     mov x0, #V_STR
     ldr x1, [x9, #EX_MSG]
     ldr x2, [x9, #EX_MLEN]
     ret
 
-FN _exm_get_code
+FN _lang_exm_get_code
     ldr x9, [x0, #16]
     ldp x0, x1, [x9, #EX_CODE]
     ldr x2, [x9, #EX_CODE + 16]
     ret
 
-FN _exm_get_previous
+FN _lang_exm_get_previous
     ldr x9, [x0, #16]
     ldp x0, x1, [x9, #EX_PREV]
     ldr x2, [x9, #EX_PREV + 16]
     ret
 
-HANDLER _bf_is_string
+HANDLER _lang_bf_is_string
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_STR
     cset x0, eq
     b Lh_bool
 
-HANDLER _bf_is_int
+HANDLER _lang_bf_is_int
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_INT
     cset x0, eq
     b Lh_bool
 
-HANDLER _bf_is_bool
+HANDLER _lang_bf_is_bool
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_BOOL
     cset x0, eq
     b Lh_bool
 
-HANDLER _bf_is_numeric
+HANDLER _lang_bf_is_numeric
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_INT
@@ -1004,38 +1006,38 @@ HANDLER _bf_is_numeric
     b.ne Lh_false
     ldr x0, [x19, #8]
     ldr x1, [x19, #16]
-    bl _val_is_numeric
+    bl _core_val_is_numeric
     b Lh_bool
 
-HANDLER _bf_intval
+HANDLER _lang_bf_intval
     NEED 1
     ARG 0
-    bl _val_to_int
+    bl _core_val_to_int
     b Lh_int
 
-HANDLER _bf_strval
+HANDLER _lang_bf_strval
     NEED 1
     SARG 0
     b Lh_str
 
-HANDLER _bf_boolval
+HANDLER _lang_bf_boolval
     NEED 1
     ARG 0
-    bl _val_truthy
+    bl _core_val_truthy
     b Lh_bool
 
 // ===========================================================================
 //  Arrays
 // ===========================================================================
 // in_array(needle, array, strict = false)
-HANDLER _bf_in_array
+HANDLER _lang_bf_in_array
     NEED 2
     ARR_ARG 1, x21
     mov x22, #0
     cmp x20, #3
     b.lo 1f
     ARG 2
-    bl _val_truthy
+    bl _core_val_truthy
     mov x22, x0
 1:  ldr x23, [x21, #ARR_COUNT]
     ldr x24, [x21, #ARR_ENTRIES]
@@ -1045,35 +1047,35 @@ HANDLER _bf_in_array
     ldp x3, x4, [x24, #ENT_VAL]
     ldr x5, [x24, #ENT_VAL + 16]
     cbz x22, 3f
-    bl _val_strict_eq
+    bl _core_val_strict_eq
     b 4f
-3:  bl _val_loose_eq
+3:  bl _core_val_loose_eq
 4:  cbnz x0, Lh_true
     add x24, x24, #ENT_SIZE
     sub x23, x23, #1
     b 2b
 
 // array_key_exists(key, array)
-HANDLER _bf_array_key_exists
+HANDLER _lang_bf_array_key_exists
     NEED 2
     ARR_ARG 1, x0
     ldp x1, x2, [x19]
     ldr x3, [x19, #16]
-    bl _arr_find
+    bl _core_arr_find
     b Lh_bool
 
 // array_keys(array) / array_values(array)
-HANDLER _bf_array_keys
+HANDLER _lang_bf_array_keys
     mov x25, #ENT_KEY
     b Lh_keys_values
-HANDLER _bf_array_values
+HANDLER _lang_bf_array_values
     mov x25, #ENT_VAL
 Lh_keys_values:
     NEED 1
     ARR_ARG 0, x21
     ldr x0, [x21, #ARR_COUNT]
     add x0, x0, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x22, x0
     ldr x23, [x21, #ARR_COUNT]
@@ -1092,7 +1094,7 @@ Lh_keys_values:
 
 // array_map(callback, array) — D5; one array: its keys are kept, as PHP
 // does; a null callback returns the array
-HANDLER _bf_array_map
+HANDLER _lang_bf_array_map
     NEED 2
     ARR_ARG 1, x21
     ldr x9, [x19]
@@ -1102,7 +1104,7 @@ HANDLER _bf_array_map
     b Lh_arr
 1:  ldr x0, [x21, #ARR_COUNT]
     add x0, x0, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x22, x0
     ldr x23, [x21, #ARR_COUNT]
@@ -1111,12 +1113,12 @@ HANDLER _bf_array_map
     mov x0, x22
     ldp x1, x2, [x24, #ENT_KEY]
     ldr x3, [x24, #ENT_KEY + 16]
-    bl _arr_slot
+    bl _core_arr_slot
     mov x25, x0
     ARG 0
     add x3, x24, #ENT_VAL
     mov x4, #1
-    bl _val_call
+    bl _core_val_call
     TLDG x9, T_val_error
     cbnz x9, Lh_null
     cmp x0, #V_UNDEF
@@ -1136,9 +1138,9 @@ HANDLER _bf_array_map
     b Lh_arr
 
 // array_merge(...arrays)
-HANDLER _bf_array_merge
+HANDLER _lang_bf_array_merge
     mov x0, #8
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x22, x0
     mov x21, #0
@@ -1166,7 +1168,7 @@ HANDLER _bf_array_merge
     b Lh_arr
 
 // array_slice(array, offset, length = null, preserve_keys = false)
-HANDLER _bf_array_slice
+HANDLER _lang_bf_array_slice
     NEED 2
     ARR_ARG 0, x21
     ldr x22, [x21, #ARR_COUNT]
@@ -1195,10 +1197,10 @@ HANDLER _bf_array_slice
     cmp x20, #4
     b.lo 4f
     ARG 3
-    bl _val_truthy
+    bl _core_val_truthy
     mov x25, x0
 4:  add x0, x24, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x26, x0
     ldr x27, [x21, #ARR_ENTRIES]
@@ -1216,18 +1218,18 @@ HANDLER _bf_array_slice
     b Lh_arr
 
 // array_reverse(array, preserve_keys = false)
-HANDLER _bf_array_reverse
+HANDLER _lang_bf_array_reverse
     NEED 1
     ARR_ARG 0, x21
     mov x22, #0
     cmp x20, #2
     b.lo 1f
     ARG 1
-    bl _val_truthy
+    bl _core_val_truthy
     mov x22, x0
 1:  ldr x23, [x21, #ARR_COUNT]
     add x0, x23, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x24, x0
     ldr x25, [x21, #ARR_ENTRIES]
@@ -1247,7 +1249,7 @@ HANDLER _bf_array_reverse
 // array_filter(array) — no callback: keeps truthy values, keys preserved
 // array_filter($array, $callback = null, $mode = 0) — D6: a callback gets
 // the value; mode 2 (ARRAY_FILTER_USE_KEY) the key, 1 (USE_BOTH) both
-HANDLER _bf_array_filter
+HANDLER _lang_bf_array_filter
     cmp x20, #1
     b.lo Lh_err_args
     cmp x20, #3
@@ -1264,19 +1266,19 @@ HANDLER _bf_array_filter
     cmp x20, #3
     b.lo 0f
     ARG 2
-    bl _val_to_int
+    bl _core_val_to_int
     mov x27, x0
 0:  ldr x23, [x21, #ARR_COUNT]
     ldr x25, [x21, #ARR_ENTRIES]
     add x0, x23, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x24, x0
 1:  cbz x23, 3f
     cbnz x26, 4f
     ldp x0, x1, [x25, #ENT_VAL]
     ldr x2, [x25, #ENT_VAL + 16]
-    bl _val_truthy
+    bl _core_val_truthy
     b 5f
 4:  sub sp, sp, #48                 // the callback's arguments
     ldp x9, x10, [x25, #ENT_VAL]
@@ -1298,9 +1300,9 @@ HANDLER _bf_array_filter
     cinc x4, x4, eq
     ldp x0, x1, [x26]
     ldr x2, [x26, #16]
-    bl _val_call
+    bl _core_val_call
     add sp, sp, #48
-    bl _val_truthy
+    bl _core_val_truthy
     TLDG x9, T_val_error
     cbnz x9, 3f
 5:
@@ -1316,14 +1318,14 @@ HANDLER _bf_array_filter
     b Lh_arr
 
 // array_key_first(array) / array_key_last(array)
-HANDLER _bf_array_key_first
+HANDLER _lang_bf_array_key_first
     NEED 1
     ARR_ARG 0, x21
     ldr x9, [x21, #ARR_COUNT]
     cbz x9, Lh_null
     ldr x10, [x21, #ARR_ENTRIES]
     b Lh_key_at
-HANDLER _bf_array_key_last
+HANDLER _lang_bf_array_key_last
     NEED 1
     ARR_ARG 0, x21
     ldr x9, [x21, #ARR_COUNT]
@@ -1338,7 +1340,7 @@ Lh_key_at:
     b Lh_value
 
 // array_sum(array)
-HANDLER _bf_array_sum
+HANDLER _lang_bf_array_sum
     NEED 1
     ARR_ARG 0, x21
     mov x22, #V_INT
@@ -1352,7 +1354,7 @@ HANDLER _bf_array_sum
     mov x2, x24
     ldp x3, x4, [x26, #ENT_VAL]
     ldr x5, [x26, #ENT_VAL + 16]
-    bl _val_add
+    bl _core_val_add
     mov x22, x0
     mov x23, x1
     mov x24, x2
@@ -1367,7 +1369,7 @@ HANDLER _bf_array_sum
 // range(start, end, step = 1) — PHP 8.3+: ints, or floats when an end is a
 // float or the step is not integral (size = round((hi - lo) / step + 1),
 // element i = start +- i * step). Non-numeric strings count as 0.
-HANDLER _bf_range
+HANDLER _lang_bf_range
     NEED 2
     mov x23, #1                     // step (magnitude)
     fmov d0, #1.0
@@ -1385,7 +1387,7 @@ HANDLER _bf_range
     lsr x26, x1, #63
     and x24, x1, #0x7fffffffffffffff
     mov x0, x24
-    bl _flt_to_int
+    bl _math_flt_to_int
     mov x23, x0
     scvtf d0, x23
     fmov d1, x24
@@ -1442,7 +1444,7 @@ HANDLER _bf_range
     cmp x24, x10
     b.hi 96f
     add x0, x24, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x25, x0
 15: cbz x24, 16f
@@ -1465,7 +1467,7 @@ HANDLER _bf_range
     b.gt 21f
     b.lt 22f
     mov x0, #2
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x25, x0
     mov x1, #V_FLOAT
@@ -1490,11 +1492,11 @@ HANDLER _bf_range
     fmov x0, d3
     mov x1, #0
     mov x2, #1
-    bl _flt_round
+    bl _math_flt_round
     fmov d3, x0
     fcvtzu x28, d3
     add x0, x28, #1
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x25, x0
     mov x26, #0                     // i
@@ -1525,16 +1527,16 @@ HANDLER _bf_range
     add x26, x26, #1
     b 24b
 96: LSTR x0, "range(): The supplied range exceeds the maximum array size"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 97: LSTR x0, "range(): Argument must be a finite, non-zero number"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 98: LSTR x0, "range(): Argument #3 ($step) must be less than the range spanned by argument #1 ($start) and argument #2 ($end)"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 99: LSTR x0, "range(): Argument #3 ($step) must be greater than 0 for increasing ranges"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 
 // (type, int, bits) _h_range_in(t, a, b) — a range() end: V_INT or V_FLOAT
@@ -1548,7 +1550,7 @@ _h_range_in:
     mov x0, x1
     mov x1, x2
     mov x2, #0
-    bl _num_scan
+    bl _math_num_scan
     cbnz x0, 2f
 3:  mov x0, #V_INT                  // non-numeric strings: 0
     mov x1, #0
@@ -1568,7 +1570,7 @@ _h_range_in:
     ret
 
 // implode(separator, array) / implode(array) / join
-HANDLER _bf_implode
+HANDLER _lang_bf_implode
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_ARRAY
@@ -1596,14 +1598,14 @@ HANDLER _bf_implode
     bl _sb_put
 5:  ldp x0, x1, [x25, #ENT_VAL]
     ldr x2, [x25, #ENT_VAL + 16]
-    bl _val_to_str
+    bl _core_val_to_str
     bl _sb_put
     add x25, x25, #ENT_SIZE
     add x26, x26, #1
     b 4b
 
 // explode(separator, string, limit = PHP_INT_MAX)
-HANDLER _bf_explode
+HANDLER _lang_bf_explode
     NEED 2
     SARG 0
     mov x21, x0
@@ -1619,7 +1621,7 @@ HANDLER _bf_explode
     cmp x0, #0
     csinc x25, x0, xzr, ne          // limit 0 means 1
 1:  mov x0, #4
-    bl _arr_new
+    bl _core_arr_new
     cbz x0, Lh_oom
     mov x26, x0
     mov x27, #0                     // position in the string
@@ -1633,7 +1635,7 @@ HANDLER _bf_explode
     sub x1, x24, x27
     mov x2, x21
     mov x3, x22
-    bl _mem_find
+    bl _core_mem_find
     tbnz x0, #63, 4f
     mov x28, x0
     mov x0, x26
@@ -1662,10 +1664,10 @@ HANDLER _bf_explode
 // ===========================================================================
 //  Strings
 // ===========================================================================
-HANDLER _bf_strtoupper
+HANDLER _lang_bf_strtoupper
     mov x21, #1
     b Lh_case
-HANDLER _bf_strtolower
+HANDLER _lang_bf_strtolower
     mov x21, #0
 Lh_case:
     NEED 1
@@ -1675,10 +1677,10 @@ Lh_case:
     cbz x0, Lh_null
     b Lh_str
 
-HANDLER _bf_ucfirst
+HANDLER _lang_bf_ucfirst
     mov x21, #1
     b Lh_first
-HANDLER _bf_lcfirst
+HANDLER _lang_bf_lcfirst
     mov x21, #0
 Lh_first:
     NEED 1
@@ -1692,7 +1694,7 @@ Lh_first:
     mov x24, x0
     mov x1, x22
     mov x2, x23
-    bl _mem_copy
+    bl _core_mem_copy
     ldrb w0, [x24]
     cbz x21, 1f
     TOUPPER w0, w9
@@ -1704,7 +1706,7 @@ Lh_first:
     b Lh_str
 
 // ucwords(string, delimiters = " \t\r\n\f\v")
-HANDLER _bf_ucwords
+HANDLER _lang_bf_ucwords
     NEED 1
     SARG 0
     mov x21, x0
@@ -1722,7 +1724,7 @@ HANDLER _bf_ucwords
     mov x25, x0
     mov x1, x21
     mov x2, x22
-    bl _mem_copy
+    bl _core_mem_copy
     mov x26, #0
 2:  cmp x26, x22
     b.hs 4f
@@ -1731,7 +1733,7 @@ HANDLER _bf_ucwords
     ldrb w2, [x21, x9]
     mov x0, x23
     mov x1, x24
-    bl _mem_chr
+    bl _core_mem_chr
     tbnz x0, #63, 5f
 3:  ldrb w0, [x25, x26]
     TOUPPER w0, w9
@@ -1743,13 +1745,13 @@ HANDLER _bf_ucwords
     b Lh_str
 
 // trim / ltrim / rtrim (string, characters = " \t\n\r\0\x0B")
-HANDLER _bf_trim
+HANDLER _lang_bf_trim
     mov x21, #3
     b Lh_trim
-HANDLER _bf_ltrim
+HANDLER _lang_bf_ltrim
     mov x21, #1
     b Lh_trim
-HANDLER _bf_rtrim
+HANDLER _lang_bf_rtrim
     mov x21, #2
 Lh_trim:
     NEED 1
@@ -1772,7 +1774,7 @@ Lh_trim:
     b Lh_str
 
 // str_repeat(string, times)
-HANDLER _bf_str_repeat
+HANDLER _lang_bf_str_repeat
     NEED 2
     SARG 0
     mov x21, x0
@@ -1795,7 +1797,7 @@ HANDLER _bf_str_repeat
     mov x0, x26
     mov x1, x21
     mov x2, x22
-    bl _mem_copy
+    bl _core_mem_copy
     mov x26, x0
     sub x23, x23, #1
     b 1b
@@ -1803,14 +1805,14 @@ HANDLER _bf_str_repeat
     mov x1, x24
     b Lh_str
 
-HANDLER _bf_strlen
+HANDLER _lang_bf_strlen
     NEED 1
     SARG 0
     mov x0, x1
     b Lh_int
 
 // substr(string, offset, length = null)
-HANDLER _bf_substr
+HANDLER _lang_bf_substr
     NEED 2
     SARG 0
     mov x21, x0
@@ -1841,13 +1843,13 @@ HANDLER _bf_substr
     b Lh_str
 
 // str_contains / str_starts_with / str_ends_with (haystack, needle)
-HANDLER _bf_str_contains
+HANDLER _lang_bf_str_contains
     mov x25, #0
     b Lh_strpos
-HANDLER _bf_str_starts_with
+HANDLER _lang_bf_str_starts_with
     mov x25, #1
     b Lh_strpos
-HANDLER _bf_str_ends_with
+HANDLER _lang_bf_str_ends_with
     mov x25, #2
 Lh_strpos:
     NEED 2
@@ -1864,7 +1866,7 @@ Lh_strpos:
     mov x1, x22
     mov x2, x23
     mov x3, x24
-    bl _mem_find
+    bl _core_mem_find
     cmp x0, #0
     cset x0, ge
     b Lh_bool
@@ -1875,12 +1877,12 @@ Lh_strpos:
     sub x0, x0, x24
 2:  mov x1, x23
     mov x2, x24
-    bl _mem_eq
+    bl _core_mem_eq
     b Lh_bool
 
 // str_replace(search, replace, subject) — search may be an array; replace
 // then may be an array too (missing replacements are "")
-HANDLER _bf_str_replace
+HANDLER _lang_bf_str_replace
     NEED 3
     SARG 2
     mov x21, x0
@@ -1913,7 +1915,7 @@ HANDLER _bf_str_replace
     b.hs 9f
     ldp x0, x1, [x25, #ENT_VAL]
     ldr x2, [x25, #ENT_VAL + 16]
-    bl _val_to_str
+    bl _core_val_to_str
     stp x0, x1, [sp, #-16]!
     cbz x27, 7f
     ldr x9, [x27, #ARR_COUNT]
@@ -1924,7 +1926,7 @@ HANDLER _bf_str_replace
     madd x9, x26, x10, x9
     ldp x0, x1, [x9, #ENT_VAL]
     ldr x2, [x9, #ENT_VAL + 16]
-    bl _val_to_str
+    bl _core_val_to_str
     b 8f
 71: LA x0, h_empty
     mov x1, #0
@@ -1946,7 +1948,7 @@ HANDLER _bf_str_replace
     b Lh_str
 
 // nl2br(string) — "<br />" before every \r\n, \n\r, \n, \r
-HANDLER _bf_nl2br
+HANDLER _lang_bf_nl2br
     NEED 1
     SARG 0
     mov x21, x0
@@ -1990,7 +1992,7 @@ HANDLER _bf_nl2br
     b Lh_sb
 
 // e(value) — Htmlable values come back as they are
-HANDLER _bf_e
+HANDLER _lang_bf_e
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_HTML
@@ -1998,17 +2000,17 @@ HANDLER _bf_e
     ldr x0, [x19, #8]
     ldr x1, [x19, #16]
     b Lh_str
-HANDLER _bf_htmlspecialchars
+HANDLER _lang_bf_htmlspecialchars
 Lh_escape:
     NEED 1
     SARG 0
     bl _h_escape
     b Lh_str
 
-HANDLER _bf_json_encode
+HANDLER _lang_bf_json_encode
     NEED 1
     ARG 0
-    bl _val_json
+    bl _core_val_json
     cbz x1, Lh_false                // INF / NAN / bad UTF-8: false
     b Lh_str
 
@@ -2017,7 +2019,7 @@ HANDLER _bf_json_encode
 // rounding half up for negative decimals; other floats are rounded with
 // round() and printed with "%.*F" (php_conv_fp: at most 318 digits, then
 // zeros)
-HANDLER _bf_number_format
+HANDLER _lang_bf_number_format
     NEED 1
     NARG 0
     mov x27, x0
@@ -2103,7 +2105,7 @@ HANDLER _bf_number_format
 22: mov x0, x9                      // round(|d|, decimals)
     mov x1, x21
     mov x2, #1
-    bl _flt_round
+    bl _math_flt_round
     lsl x9, x0, #1
     cmp x9, #0
     csel x22, xzr, x22, eq
@@ -2118,7 +2120,7 @@ HANDLER _bf_number_format
     mov x1, #70                     // 'F'
     mov x2, x21
     mov x3, x28
-    bl _flt_conv_fp
+    bl _math_flt_conv_fp
     mov x9, x0                      // length
     mov x1, x0
     mov x2, #0
@@ -2186,10 +2188,10 @@ HANDLER _bf_number_format
 // max(...) / min(...) — one array (zend_hash_minmax), two values (PHP's
 // frameless max/min: ints and floats compared as numbers when exact), or
 // more (the int / float / generic loop of PHP_FUNCTION(max))
-HANDLER _bf_max
+HANDLER _lang_bf_max
     mov x21, #1
     b Lh_extreme
-HANDLER _bf_min
+HANDLER _lang_bf_min
     mov x21, #-1
 Lh_extreme:
     NEED 1
@@ -2209,7 +2211,7 @@ Lh_extreme:
     ldr x2, [x25, #16]
     ldp x3, x4, [x26]
     ldr x5, [x26, #16]
-    bl _val_compare
+    bl _core_val_compare
     neg x9, x21
     mul x0, x0, x9
     cmp x0, #0
@@ -2259,7 +2261,7 @@ Lh_extreme:
     ldr x2, [x19, #16]
     ldp x3, x4, [x26]
     ldr x5, [x26, #16]
-    bl _val_compare
+    bl _core_val_compare
     cmp x0, #0
     cset x1, lt
     cset x0, ge
@@ -2336,7 +2338,7 @@ Lh_extreme:
     ldr x2, [x22, #16]
     ldp x3, x4, [x25]
     ldr x5, [x25, #16]
-    bl _val_compare
+    bl _core_val_compare
     mul x0, x0, x21
     cmp x0, #0
     csel x25, x22, x25, gt
@@ -2347,33 +2349,33 @@ Lh_extreme:
     b Lh_value
 
 // floatval / doubleval: the (float) cast
-HANDLER _bf_floatval
+HANDLER _lang_bf_floatval
     NEED 1
     ARG 0
-    bl _val_to_float
+    bl _core_val_to_float
     b Lh_float
 
-HANDLER _bf_is_float
+HANDLER _lang_bf_is_float
     NEED 1
     ldr x9, [x19]
     cmp x9, #V_FLOAT
     cset x0, eq
     b Lh_bool
 
-HANDLER _bf_pi
+HANDLER _lang_bf_pi
     movz x0, #0x2d18
     movk x0, #0x5444, lsl #16
     movk x0, #0x21fb, lsl #32
     movk x0, #0x4009, lsl #48
     b Lh_float
 
-HANDLER _bf_sqrt
+HANDLER _lang_bf_sqrt
     NEED 1
     DARG 0
-    bl _m_sqrt
+    bl _math_sqrt
     b Lh_float
 
-HANDLER _bf_is_finite
+HANDLER _lang_bf_is_finite
     NEED 1
     DARG 0
     ubfx x9, x0, #52, #11
@@ -2381,7 +2383,7 @@ HANDLER _bf_is_finite
     cset x0, ne
     b Lh_bool
 
-HANDLER _bf_is_infinite
+HANDLER _lang_bf_is_infinite
     NEED 1
     DARG 0
     lsl x9, x0, #1
@@ -2390,7 +2392,7 @@ HANDLER _bf_is_infinite
     cset x0, eq
     b Lh_bool
 
-HANDLER _bf_is_nan
+HANDLER _lang_bf_is_nan
     NEED 1
     DARG 0
     lsl x9, x0, #1
@@ -2400,7 +2402,7 @@ HANDLER _bf_is_nan
     b Lh_bool
 
 // fdiv: IEEE division (no error for 0)
-HANDLER _bf_fdiv
+HANDLER _lang_bf_fdiv
     NEED 2
     DARG 0
     mov x21, x0
@@ -2416,28 +2418,28 @@ HANDLER _bf_fdiv
     movz x0, #0xfff8, lsl #48
     b Lh_float
 
-HANDLER _bf_fmod
+HANDLER _lang_bf_fmod
     NEED 2
     DARG 0
     mov x21, x0
     DARG 1
     mov x1, x0
     mov x0, x21
-    bl _flt_fmod
+    bl _math_flt_fmod
     b Lh_float
 
 // pow(base, exp): the ** operator
-HANDLER _bf_pow
+HANDLER _lang_bf_pow
     NEED 2
     ARG 1
     mov x3, x0
     mov x4, x1
     mov x5, x2
     ARG 0
-    bl _val_pow
+    bl _core_val_pow
     b Lh_value
 
-// The C math functions PHP calls: musl's, bit for bit (Libm.arm64.s)
+// The C math functions PHP calls: musl's, bit for bit (Math/src/Libm.arm64.s)
 .macro LIBM1 name, fn
 HANDLER \name
     NEED 1
@@ -2456,34 +2458,34 @@ HANDLER \name
     bl \fn
     b Lh_float
 .endm
-LIBM1 _bf_exp, _m_exp
-LIBM1 _bf_expm1, _m_expm1
-LIBM1 _bf_log10, _m_log10
-LIBM1 _bf_log1p, _m_log1p
-LIBM1 _bf_sin, _m_sin
-LIBM1 _bf_cos, _m_cos
-LIBM1 _bf_tan, _m_tan
-LIBM1 _bf_asin, _m_asin
-LIBM1 _bf_acos, _m_acos
-LIBM1 _bf_atan, _m_atan
-LIBM1 _bf_sinh, _m_sinh
-LIBM1 _bf_cosh, _m_cosh
-LIBM1 _bf_tanh, _m_tanh
-LIBM1 _bf_asinh, _m_asinh
-LIBM1 _bf_acosh, _m_acosh
-LIBM1 _bf_atanh, _m_atanh
-LIBM2 _bf_atan2, _m_atan2
-LIBM2 _bf_hypot, _m_hypot
+LIBM1 _lang_bf_exp, _math_exp
+LIBM1 _lang_bf_expm1, _math_expm1
+LIBM1 _lang_bf_log10, _math_log10
+LIBM1 _lang_bf_log1p, _math_log1p
+LIBM1 _lang_bf_sin, _math_sin
+LIBM1 _lang_bf_cos, _math_cos
+LIBM1 _lang_bf_tan, _math_tan
+LIBM1 _lang_bf_asin, _math_asin
+LIBM1 _lang_bf_acos, _math_acos
+LIBM1 _lang_bf_atan, _math_atan
+LIBM1 _lang_bf_sinh, _math_sinh
+LIBM1 _lang_bf_cosh, _math_cosh
+LIBM1 _lang_bf_tanh, _math_tanh
+LIBM1 _lang_bf_asinh, _math_asinh
+LIBM1 _lang_bf_acosh, _math_acosh
+LIBM1 _lang_bf_atanh, _math_atanh
+LIBM2 _lang_bf_atan2, _math_atan2
+LIBM2 _lang_bf_hypot, _math_hypot
 
 // log(num, base = M_E): base 2 → log2, 10 → log10, 1 → NAN, <= 0 → error,
 // else log(num) / log(base)
-HANDLER _bf_log
+HANDLER _lang_bf_log
     NEED 1
     DARG 0
     mov x21, x0
     cmp x20, #2
     b.hs 1f
-    bl _m_log
+    bl _math_log
     b Lh_float
 1:  DARG 1
     mov x22, x0
@@ -2492,13 +2494,13 @@ HANDLER _bf_log
     fcmp d0, d1
     b.ne 2f
     mov x0, x21
-    bl _m_log2
+    bl _math_log2
     b Lh_float
 2:  fmov d1, #10.0
     fcmp d0, d1
     b.ne 3f
     mov x0, x21
-    bl _m_log10
+    bl _math_log10
     b Lh_float
 3:  fmov d1, #1.0
     fcmp d0, d1
@@ -2509,13 +2511,13 @@ HANDLER _bf_log
     b.hi 5f
     b.vs 5f
     LSTR x0, "log(): Argument #2 ($base) must be greater than 0"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 5:  mov x0, x21
-    bl _m_log
+    bl _math_log
     mov x21, x0
     mov x0, x22
-    bl _m_log
+    bl _math_log
     fmov d0, x21
     fmov d1, x0
     fdiv d2, d0, d1
@@ -2529,7 +2531,7 @@ HANDLER _bf_log
     b Lh_float
 
 // deg2rad: (num / 180.0) * M_PI; rad2deg: (num / M_PI) * 180.0
-HANDLER _bf_deg2rad
+HANDLER _lang_bf_deg2rad
     NEED 1
     DARG 0
     fmov d0, x0
@@ -2546,7 +2548,7 @@ HANDLER _bf_deg2rad
     fmov x0, d0
     b Lh_float
 
-HANDLER _bf_rad2deg
+HANDLER _lang_bf_rad2deg
     NEED 1
     DARG 0
     fmov d0, x0
@@ -2564,7 +2566,7 @@ HANDLER _bf_rad2deg
     b Lh_float
 
 // floor / ceil: always a float
-HANDLER _bf_floor
+HANDLER _lang_bf_floor
     NEED 1
     NARG 0
     bl _h_as_dbl
@@ -2573,7 +2575,7 @@ HANDLER _bf_floor
     fmov x0, d0
     b Lh_float
 
-HANDLER _bf_ceil
+HANDLER _lang_bf_ceil
     NEED 1
     NARG 0
     bl _h_as_dbl
@@ -2583,7 +2585,7 @@ HANDLER _bf_ceil
     b Lh_float
 
 // round(num, precision = 0, mode = PHP_ROUND_HALF_UP): always a float
-HANDLER _bf_round
+HANDLER _lang_bf_round
     NEED 1
     NARG 0
     mov x21, x0
@@ -2608,14 +2610,14 @@ HANDLER _bf_round
     tbz x23, #63, Lh_float
 1:  mov x1, x23
     mov x2, x24
-    bl _flt_round
+    bl _math_flt_round
     b Lh_float
 2:  LSTR x0, "round(): Argument #3 ($mode) must be a valid rounding mode (RoundingMode::*)"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 
 // intdiv(int, int)
-HANDLER _bf_intdiv
+HANDLER _lang_bf_intdiv
     NEED 2
     ARG 0
     bl _h_long
@@ -2633,10 +2635,10 @@ HANDLER _bf_intdiv
 3:  sdiv x0, x21, x0
     b Lh_int
 1:  LSTR x0, "Division by zero"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 2:  LSTR x0, "Division of PHP_INT_MIN by -1 is not an integer"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 
 // (int, ok) _h_long(t, a, b) — Z_PARAM_LONG: floats must be finite and in
@@ -2667,7 +2669,7 @@ _h_long:
     ret
 
 // abs(int|float): abs(PHP_INT_MIN) is a float
-HANDLER _bf_abs
+HANDLER _lang_bf_abs
     NEED 1
     NARG 0
     cmp x0, #V_FLOAT
@@ -2681,7 +2683,7 @@ HANDLER _bf_abs
     b Lh_float
 
 // str_pad(string, length, pad_string = " ", pad_type = STR_PAD_RIGHT)
-HANDLER _bf_str_pad
+HANDLER _lang_bf_str_pad
     NEED 2
     SARG 0
     mov x21, x0
@@ -2724,7 +2726,7 @@ HANDLER _bf_str_pad
     mov x1, x22
     b Lh_str
 
-HANDLER _bf_strrev
+HANDLER _lang_bf_strrev
     NEED 1
     SARG 0
     mov x21, x0
@@ -2746,7 +2748,7 @@ HANDLER _bf_strrev
 
 // sprintf(format, ...values) — %[argnum$][flags][width][.precision]spec,
 // flags - + 0 space 'c; specs s d u c x X o b, and e E f F g G on integers
-HANDLER _bf_sprintf
+HANDLER _lang_bf_sprintf
     NEED 1
     SARG 0
     mov x21, x0                     // format
@@ -2759,7 +2761,7 @@ HANDLER _bf_sprintf
 1:  add x0, x21, x23
     sub x1, x22, x23
     mov x2, #37
-    bl _mem_chr
+    bl _core_mem_chr
     tbnz x0, #63, 90f
     mov x25, x0
     add x0, x21, x23
@@ -2886,7 +2888,7 @@ HANDLER _bf_sprintf
     b 98f
 60: ldp x0, x1, [x28]               // %s
     ldr x2, [x28, #16]
-    bl _val_to_str
+    bl _core_val_to_str
     ldr x9, [x26, #SP_PREC]
     tbnz x9, #63, 601f
     cmp x1, x9
@@ -2899,7 +2901,7 @@ HANDLER _bf_sprintf
     b 1b
 61: ldp x0, x1, [x28]               // %d
     ldr x2, [x28, #16]
-    bl _val_to_int
+    bl _core_val_to_int
     mov x27, x0
     cmp x0, #0
     cneg x0, x0, lt
@@ -2938,7 +2940,7 @@ HANDLER _bf_sprintf
     mov x27, #0
 69: ldp x0, x1, [x28]
     ldr x2, [x28, #16]
-    bl _val_to_int
+    bl _core_val_to_int
     mov x1, x25
     mov x2, x27
     TLA x3, T_h_numbuf
@@ -2952,7 +2954,7 @@ HANDLER _bf_sprintf
 // %e %E %f %F %g %G: php_sprintf_appenddouble
 70: ldp x0, x1, [x28]
     ldr x2, [x28, #16]
-    bl _val_to_float
+    bl _core_val_to_float
     mov x25, x0
     ldr x28, [x26, #SP_PREC]        // precision: 6 by default, at most 53
     tbz x28, #63, 71f
@@ -2977,7 +2979,7 @@ HANDLER _bf_sprintf
     mov w9, #70
     csel w1, w9, w1, eq
     mov x2, x28
-    bl _flt_conv_fp
+    bl _math_flt_conv_fp
     mov x3, x0
     ldr x2, [sp], #16
     cbz x1, 74f
@@ -2989,7 +2991,7 @@ HANDLER _bf_sprintf
     mov w9, #69
     csel w2, w9, w2, eq
     mov x0, x25
-    bl _flt_gcvt
+    bl _math_flt_gcvt
     mov x3, x0
     ldr x2, [sp], #16
     ldrb w9, [x2]
@@ -3045,7 +3047,7 @@ HANDLER _bf_sprintf
     b 1b
 67: ldp x0, x1, [x28]               // %c
     ldr x2, [x28, #16]
-    bl _val_to_int
+    bl _core_val_to_int
     bl _sb_byte
     b 1b
 90: add x0, x21, x23
@@ -3053,23 +3055,23 @@ HANDLER _bf_sprintf
     bl _sb_put
     b Lh_sb
 97: LSTR x0, "sprintf(): too few arguments"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 98: LSTR x0, "sprintf(): invalid format"
-    bl _val_set_error
+    bl _core_val_set_error
     b Lh_null
 
 // ===========================================================================
 //  Str::
 // ===========================================================================
-HANDLER _bf_str_length
+HANDLER _lang_bf_str_length
     NEED 1
     SARG 0
     bl _h_cp_count
     b Lh_int
 
 // Str::limit(value, limit = 100, end = '...', preserveWords = false)
-HANDLER _bf_str_limit
+HANDLER _lang_bf_str_limit
     NEED 1
     SARG 0
     mov x21, x0
@@ -3088,7 +3090,7 @@ HANDLER _bf_str_limit
     cmp x20, #4
     b.lo 2f
     ARG 3
-    bl _val_truthy
+    bl _core_val_truthy
     mov x26, x0
 2:  mov x0, x21
     mov x1, x22
@@ -3130,7 +3132,7 @@ HANDLER _bf_str_limit
     b Lh_str
 
 // Str::title(value) — mb_convert_case(MB_CASE_TITLE), ASCII letters
-HANDLER _bf_str_title
+HANDLER _lang_bf_str_title
     NEED 1
     SARG 0
     mov x21, x0
@@ -3174,7 +3176,7 @@ HANDLER _bf_str_title
     b Lh_str
 
 // Str::slug(title, separator = '-') — ASCII; other bytes are dropped
-HANDLER _bf_str_slug
+HANDLER _lang_bf_str_slug
     NEED 1
     SARG 0
     mov x21, x0
@@ -3228,7 +3230,7 @@ HANDLER _bf_str_slug
     mov x0, x23
     mov x1, x24
     mov x2, x9
-    bl _mem_chr
+    bl _core_mem_chr
     tbnz x0, #63, 3b                // punctuation: dropped
 4:  mov x27, #1
     b 3b
@@ -3247,7 +3249,7 @@ HANDLER _bf_str_slug
 
 // Str::plural(value, count = 2) — English subset: irregulars, uncountables,
 // -y → -ies, -s/-x/-z/-ch/-sh → -es, else -s; an all-caps word stays all caps
-HANDLER _bf_str_plural
+HANDLER _lang_bf_str_plural
     NEED 1
     SARG 0
     mov x21, x0
@@ -3258,7 +3260,7 @@ HANDLER _bf_str_plural
     cmp x9, #V_ARRAY
     b.ne 12f
     ARG 1
-    bl _val_count
+    bl _core_val_count
     b 13f
 12: IARG 1, 2
 13: cmp x0, #0
@@ -3305,7 +3307,7 @@ HANDLER _bf_str_plural
     b 33b
 34: ldr x23, [x25, #8]              // irregular plural, in the word's case
     mov x0, x23
-    bl _str_len
+    bl _core_str_len
     mov x1, x0
     mov x0, x23
     cbnz x26, 36f
@@ -3383,13 +3385,13 @@ HANDLER _bf_str_plural
 // Str::contains / Str::startsWith / Str::endsWith (haystack, needles) —
 // needles: a string or an array of strings; empty needles never match.
 // Str::contains takes a third ignoreCase argument.
-HANDLER _bf_str_s_contains
+HANDLER _lang_bf_str_s_contains
     mov x27, #0
     b Lh_needles
-HANDLER _bf_str_s_starts_with
+HANDLER _lang_bf_str_s_starts_with
     mov x27, #1
     b Lh_needles
-HANDLER _bf_str_s_ends_with
+HANDLER _lang_bf_str_s_ends_with
     mov x27, #2
 Lh_needles:
     NEED 2
@@ -3401,7 +3403,7 @@ Lh_needles:
     cmp x20, #3
     b.lo 1f
     ARG 2
-    bl _val_truthy
+    bl _core_val_truthy
     mov x28, x0
     cbz x28, 1f
     mov x0, x21
@@ -3426,7 +3428,7 @@ Lh_needles:
 3:  cbz x25, Lh_false
     ldp x0, x1, [x23]
     ldr x2, [x23, #16]
-    bl _val_to_str
+    bl _core_val_to_str
     cbz x1, 6f
     mov x19, x0
     mov x20, x1
@@ -3443,7 +3445,7 @@ Lh_needles:
     mov x1, x22
     mov x2, x19
     mov x3, x20
-    bl _mem_find
+    bl _core_mem_find
     cmp x0, #0
     b.ge Lh_true
     b 6f
@@ -3454,7 +3456,7 @@ Lh_needles:
     sub x0, x0, x20
 42: mov x1, x19
     mov x2, x20
-    bl _mem_eq
+    bl _core_mem_eq
     cbnz x0, Lh_true
 6:  add x23, x23, x24
     sub x25, x25, #1
